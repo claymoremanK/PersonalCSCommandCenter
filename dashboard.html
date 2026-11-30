@@ -149,7 +149,59 @@
 
         <!-- Projects -->
         <section data-view="projects" hidden class="flex flex-col gap-6">
-          <p class="text-sm text-slate-500">Creating and opening projects comes in Phase 4.</p>
+          <div class="flex flex-wrap items-center justify-between gap-4">
+            <p class="text-sm text-slate-500">Deleting a project also deletes its tasks.</p>
+            <button id="newProjectButton" type="button" class="inline-flex items-center gap-2 whitespace-nowrap rounded-xl bg-accent px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-accent-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-500">
+              <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+              New project
+            </button>
+          </div>
+
+          <!-- One form for both creating and editing. The title and button text change to match. -->
+          <form id="projectForm" hidden class="flex flex-col gap-4 rounded-2xl border border-line bg-card p-5">
+            <h2 id="projectFormTitle" class="text-lg font-bold text-white">New project</h2>
+
+            <div class="grid gap-4 sm:grid-cols-2">
+              <div class="flex flex-col gap-2 sm:col-span-2">
+                <label for="projectName" class="text-sm font-semibold text-slate-200">Name</label>
+                <input id="projectName" name="projectName" type="text" placeholder="e.g. Learn SQL" autocomplete="off"
+                  class="rounded-xl border border-line bg-panel px-4 py-2.5 text-slate-100 placeholder:text-slate-600 focus:border-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500">
+              </div>
+
+              <div class="flex flex-col gap-2 sm:col-span-2">
+                <label for="projectDescription" class="text-sm font-semibold text-slate-200">Description <span class="font-normal text-slate-500">(optional)</span></label>
+                <textarea id="projectDescription" name="projectDescription" rows="2" placeholder="What is this project about?"
+                  class="resize-none rounded-xl border border-line bg-panel px-4 py-2.5 text-slate-100 placeholder:text-slate-600 focus:border-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500"></textarea>
+              </div>
+
+              <div class="flex flex-col gap-2">
+                <label for="projectStatus" class="text-sm font-semibold text-slate-200">Status</label>
+                <select id="projectStatus" name="projectStatus"
+                  class="rounded-xl border border-line bg-panel px-4 py-2.5 text-slate-100 focus:border-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500">
+                  <option value="Planning">Planning</option>
+                  <option value="In Progress">In Progress</option>
+                  <option value="Completed">Completed</option>
+                </select>
+              </div>
+
+              <div class="flex flex-col gap-2">
+                <label for="projectTargetDate" class="text-sm font-semibold text-slate-200">Target date <span class="font-normal text-slate-500">(optional)</span></label>
+                <input id="projectTargetDate" name="projectTargetDate" type="date"
+                  class="rounded-xl border border-line bg-panel px-4 py-2.5 text-slate-100 focus:border-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500">
+              </div>
+            </div>
+
+            <p id="projectError" role="alert" class="min-h-5 text-sm text-red-400"></p>
+
+            <div class="flex justify-end gap-2">
+              <button id="projectCancel" type="button"
+                class="rounded-xl px-5 py-2.5 text-sm font-semibold text-slate-400 transition-colors hover:bg-panel hover:text-slate-100">Cancel</button>
+              <button id="projectSubmit" type="submit"
+                class="rounded-xl bg-accent px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-accent-hover">Create project</button>
+            </div>
+          </form>
+
+          <p id="projectsEmpty" hidden class="text-sm text-slate-500">No projects yet. Create one to get started.</p>
           <div id="projectsGrid" class="grid gap-4 md:grid-cols-2 xl:grid-cols-3"></div>
         </section>
 

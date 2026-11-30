@@ -89,6 +89,24 @@ export function deleteProject(store, projectId) {
     };
 }
 
+// Only the fields in `changes` are replaced. The id and createdAt never change,
+// and the merged result goes through createProject's validation, so bad input
+// throws and the old project stays as it was.
+export function updateProject(store, projectId, changes) {
+    const existing = store.projects.find((p) => p.id === projectId);
+    if (!existing) throw new Error("That project does not exist.");
+
+    const updated = createProject(
+        { ...existing, ...changes },
+        { id: existing.id, now: existing.createdAt }
+    );
+
+    return {
+        ...store,
+        projects: store.projects.map((p) => (p.id === projectId ? updated : p)),
+    };
+}
+
 export function addTask(store, task) {
     const projectExists = store.projects.some((p) => p.id === task.projectId);
     if (!projectExists) throw new Error("That project does not exist.");

@@ -29,6 +29,9 @@ const BOARD = [
 
 let store = loadStore();
 
+// Which project the shared project form is editing. null means "creating".
+let editingProjectId = null;
+
 // --- Small helpers ---------------------------------------------------
 
 const $ = (id) => document.getElementById(id);
@@ -93,6 +96,7 @@ function showRoute() {
     }
 
     if (route === "tasks") taskInput.focus();
+    if (route === "projects" && !$("projectForm").hidden) $("projectName").focus();
 }
 
 // --- Rendering -------------------------------------------------------
@@ -146,11 +150,34 @@ function createProjectCard(project, { showStatus = false } = {}) {
         );
     }
 
+    // Edit and Delete are separate buttons. The card itself has no click action,
+    // so clicking one of them can't trigger anything else.
+    const actions = el("div", "flex items-center gap-1 border-t border-line pt-3");
+
+    const editButton = el(
+        "button",
+        "rounded-md px-2.5 py-1 text-sm text-slate-400 transition-colors hover:bg-panel hover:text-slate-100",
+        "Edit"
+    );
+    editButton.type = "button";
+    editButton.addEventListener("click", () => openProjectForm(project));
+
+    const deleteButton = el(
+        "button",
+        "ml-auto rounded-md px-2.5 py-1 text-sm text-slate-500 transition-colors hover:text-red-400",
+        "Delete"
+    );
+    deleteButton.type = "button";
+    deleteButton.addEventListener("click", () => confirmDeleteProject(project));
+
+    actions.append(editButton, deleteButton);
+
     card.append(
         header,
         el("p", "line-clamp-2 text-sm text-slate-400", project.description || "No description yet"),
         bar,
-        footer
+        footer,
+        actions
     );
 
     return card;
@@ -196,6 +223,7 @@ function renderProjects() {
     $("projectsGrid").replaceChildren(
         ...store.projects.map((p) => createProjectCard(p, { showStatus: true }))
     );
+    $("projectsEmpty").hidden = store.projects.length > 0;
 }
 
 function renderTaskForm() {
@@ -269,6 +297,46 @@ function renderTasks() {
     $("taskEmpty").hidden = store.tasks.length > 0;
 }
 
+// --- Project form: one form for both creating and editing ------------
+
+function openProjectForm(project = null) {
+    editingProjectId = project ? project.id : null;
+    $("projectFormTitle").textContent = project ? "Edit project" : "New project";
+    $("projectSubmit").textContent = project ? "Save changes" : "Create project";
+    $("projectName").value = project?.name ?? "";
+    $("projectDescription").value = project?.description ?? "";
+    $("projectStatus").value = project?.status ?? "Planning";
+    $("projectTargetDate").value = project?.targetDate ?? "";
+    $("projectError").textContent = "";
+    $("projectForm").hidden = false;
+
+    // The form lives on the Projects page, so open that page too.
+    // showRoute() moves focus into the form once the page is visible.
+    if (currentRoute() !== "projects") location.hash = "#/projects";
+    else $("projectName").focus();
+}
+
+function closeProjectForm() {
+    editingProjectId = null;
+    $("projectForm").hidden = true;
+    $("projectForm").reset();
+    $("projectError").textContent = "";
+}
+
+function confirmDeleteProject(project) {
+    const taskCount = model.projectStats(store, project.id).total;
+    const taskNote =
+        taskCount === 0
+            ? "It has no tasks."
+            : `Its ${taskCount} ${taskCount === 1 ? "task" : "tasks"} will be deleted too.`;
+
+    const confirmed = window.confirm(`Delete "${project.name}"? ${taskNote} This can't be undone.`);
+    if (!confirmed) return;
+
+    if (editingProjectId === project.id) closeProjectForm();
+    update(model.deleteProject(store, project.id));
+}
+
 // --- Elements we use often -------------------------------------------
 
 const taskForm = $("addTaskForm");
@@ -283,6 +351,11 @@ taskForm.addEventListener("submit", (event) => {
     event.preventDefault();
     taskError.textContent = "";
 
+    if (store.projects.length === 0) {
+        taskError.textContent = "Create a project before adding tasks.";
+        return;
+    }
+
     try {
         // createTask validates the title; addTask checks the project exists.
         const task = model.createTask({
@@ -296,16 +369,40 @@ taskForm.addEventListener("submit", (event) => {
     }
 });
 
+$("newProjectButton").addEventListener("click", () => openProjectForm());
+$("projectCancel").addEventListener("click", closeProjectForm);
+
+$("projectForm").addEventListener("submit", (event) => {
+    event.preventDefault();
+    $("projectError").textContent = "";
+
+    const fields = {
+        name: $("projectName").value,
+        description: $("projectDescription").value,
+        status: $("projectStatus").value,
+        targetDate: $("projectTargetDate").value,
+    };
+
+    try {
+        // Validation lives in model.js. A throw keeps the form open with the
+        // message shown, and the stored project is never half-changed.
+        const next = editingProjectId
+            ? model.updateProject(store, editingProjectId, fields)
+            : model.addProject(store, model.createProject(fields));
+        update(next);
+        // Closing the form also means a double-click can't submit twice.
+        closeProjectForm();
+    } catch (err) {
+        $("projectError").textContent = err.message;
+    }
+});
+
 window.addEventListener("hashchange", showRoute);
 
 // --- Start -----------------------------------------------------------
 
-// A brand-new user has no projects, and tasks can't exist without one.
-// Create a General project so the task form works immediately.
-if (store.projects.length === 0) {
-    const general = model.createProject({ name: "General", status: "In Progress" });
-    update(model.addProject(store, general));
-}
+// No project is created automatically. Deleting your last project stays
+// deleted after a refresh. The task form asks you to create a project first.
 
 $("pageDate").textContent = new Date().toLocaleDateString(undefined, {
     weekday: "long",

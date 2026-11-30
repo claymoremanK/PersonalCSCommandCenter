@@ -75,6 +75,115 @@ test("deleteProject also deletes that project's tasks", () => {
     assert.deepEqual(result.tasks.map((t) => t.id), ["t2"]);
 });
 
+test("createProject keeps every field it is given", () => {
+    const p = model.createProject(
+        { name: " Ship it ", description: "  Demo day  ", status: "In Progress", targetDate: "2026-12-31" },
+        { id: "p1", now: "2026-01-01T00:00:00.000Z" }
+    );
+    assert.deepEqual(p, {
+        id: "p1",
+        name: "Ship it",
+        description: "Demo day",
+        status: "In Progress",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        targetDate: "2026-12-31",
+    });
+});
+
+test("createProject rejects an unknown status", () => {
+    assert.throws(
+        () => model.createProject({ name: "X", status: "Someday" }),
+        /Unknown status/
+    );
+});
+
+test("updateProject changes only the fields it is given and keeps the id", () => {
+    const store = model.addProject(model.emptyStore(), fixedProject("p1"));
+
+    const updated = model.updateProject(store, "p1", {
+        name: "  Renamed  ",
+        status: "In Progress",
+        targetDate: "2026-12-31",
+    });
+
+    const p = updated.projects[0];
+    assert.equal(p.id, "p1");
+    assert.equal(p.name, "Renamed");
+    assert.equal(p.status, "In Progress");
+    assert.equal(p.targetDate, "2026-12-31");
+    assert.equal(p.description, ""); // not in the changes, so unchanged
+});
+
+test("updateProject keeps the original createdAt", () => {
+    const store = model.addProject(model.emptyStore(), fixedProject("p1"));
+    const updated = model.updateProject(store, "p1", { name: "New name" });
+    assert.equal(updated.projects[0].createdAt, "2026-01-01T00:00:00.000Z");
+});
+
+test("updateProject does not change the project's tasks", () => {
+    let store = model.addProject(model.emptyStore(), fixedProject("p1"));
+    store = model.addTask(store, fixedTask("t1", "p1", { completed: true }));
+
+    const updated = model.updateProject(store, "p1", { name: "Renamed" });
+
+    assert.deepEqual(updated.tasks, store.tasks);
+});
+
+test("updateProject does not mutate the original store", () => {
+    const store = model.addProject(model.emptyStore(), fixedProject("p1"));
+    model.updateProject(store, "p1", { name: "Renamed" });
+    assert.equal(store.projects[0].name, "Test project");
+});
+
+test("updateProject rejects an empty name and leaves the project as it was", () => {
+    const store = model.addProject(model.emptyStore(), fixedProject("p1"));
+
+    assert.throws(
+        () => model.updateProject(store, "p1", { name: "   " }),
+        /name is required/
+    );
+    assert.equal(store.projects[0].name, "Test project");
+});
+
+test("updateProject rejects an invalid date and leaves the project as it was", () => {
+    const store = model.addProject(model.emptyStore(), fixedProject("p1"));
+
+    assert.throws(
+        () => model.updateProject(store, "p1", { targetDate: "soon" }),
+        /YYYY-MM-DD/
+    );
+    assert.equal(store.projects[0].targetDate, null);
+});
+
+test("updateProject refuses a project that does not exist", () => {
+    const store = model.addProject(model.emptyStore(), fixedProject("p1"));
+    assert.throws(
+        () => model.updateProject(store, "missing", { name: "Ghost" }),
+        /does not exist/
+    );
+});
+
+test("updateProject leaves unrelated projects unchanged", () => {
+    let store = model.addProject(model.emptyStore(), fixedProject("p1"));
+    store = model.addProject(store, fixedProject("p2", { name: "Other" }));
+
+    const updated = model.updateProject(store, "p1", { name: "Renamed" });
+
+    assert.deepEqual(updated.projects[1], store.projects[1]);
+});
+
+test("deleteProject leaves unrelated projects and their tasks exactly as they were", () => {
+    let store = model.addProject(model.emptyStore(), fixedProject("p1"));
+    store = model.addProject(store, fixedProject("p2", { name: "Keep me" }));
+    store = model.addTask(store, fixedTask("t1", "p1"));
+    store = model.addTask(store, fixedTask("t2", "p2", { completed: true }));
+
+    const result = model.deleteProject(store, "p1");
+
+    assert.deepEqual(result.projects, [store.projects[1]]);
+    assert.deepEqual(result.tasks, [store.tasks[1]]);
+});
+
 // --- Derived numbers -------------------------------------------------
 
 test("projectStats returns 0% for a project with no tasks, not NaN", () => {
