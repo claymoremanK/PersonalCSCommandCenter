@@ -160,11 +160,59 @@ export function overallStats(store) {
 
     return {
         projects: store.projects.length,
-        activeProjects: store.projects.filter((p) => p.status !== "Completed").length,
+        // "Active" means In Progress only. Planning and Completed are not active.
+        activeProjects: store.projects.filter((p) => p.status === "In Progress").length,
         total,
         completed,
+        remaining: total - completed,
         percent: percentOf(completed, total),
     };
+}
+
+// --- Dashboard views: derived lists, never stored ---------------------
+
+// Today's date as YYYY-MM-DD in local time. toISOString() uses UTC, which
+// gives yesterday's date before 8 a.m. in Manila (UTC+8).
+export function localIsoDate(date) {
+    const month = String(date.getMonth() + 1).padStart(2, "0");
+    const day = String(date.getDate()).padStart(2, "0");
+    return `${date.getFullYear()}-${month}-${day}`;
+}
+
+// Projects due today or later, nearest first. Completed projects are left out,
+// since their deadline no longer needs attention. Dates are YYYY-MM-DD strings,
+// so plain string comparison puts them in calendar order. The sort is stable,
+// so projects due the same day keep their store order.
+export function upcomingDeadlines(store, todayIso) {
+    return store.projects
+        .filter((p) => p.targetDate !== null && p.targetDate >= todayIso && p.status !== "Completed")
+        .sort((a, b) => a.targetDate.localeCompare(b.targetDate));
+}
+
+// Unfinished tasks across all projects, ordered by their project's deadline.
+// Tasks in projects with no deadline come last. Tasks that tie keep their store
+// order. A task whose project is missing still appears, with projectName null.
+export function tasksToFocusOn(store) {
+    const projectsById = new Map(store.projects.map((p) => [p.id, p]));
+
+    return store.tasks
+        .filter((t) => !t.completed)
+        .map((t) => {
+            const project = projectsById.get(t.projectId) ?? null;
+            return {
+                id: t.id,
+                title: t.title,
+                projectId: t.projectId,
+                projectName: project ? project.name : null,
+                targetDate: project ? project.targetDate : null,
+            };
+        })
+        .sort((a, b) => {
+            if (a.targetDate === b.targetDate) return 0;
+            if (a.targetDate === null) return 1;
+            if (b.targetDate === null) return -1;
+            return a.targetDate.localeCompare(b.targetDate);
+        });
 }
 
 // --- Migration from the old flat `myTasks` format --------------------

@@ -302,15 +302,169 @@ test("projectStats for a project with only completed tasks shows 100%", () => {
     });
 });
 
-test("overallStats counts active projects (not Completed)", () => {
+test("overallStats counts only In Progress projects as active", () => {
+    let store = model.addProject(model.emptyStore(), fixedProject("p1")); // Planning
+    store = model.addProject(store, fixedProject("p2", { name: "Working", status: "In Progress" }));
+    store = model.addProject(store, fixedProject("p3", { name: "Done", status: "Completed" }));
+
+    assert.equal(model.overallStats(store).projects, 3);
+    assert.equal(model.overallStats(store).activeProjects, 1);
+});
+
+test("overallStats gives task totals, remaining count and percent", () => {
     let store = model.addProject(model.emptyStore(), fixedProject("p1"));
+    store = model.addTask(store, fixedTask("t1", "p1", { completed: true }));
+    store = model.addTask(store, fixedTask("t2", "p1"));
+    store = model.addTask(store, fixedTask("t3", "p1"));
+    store = model.addTask(store, fixedTask("t4", "p1", { completed: true }));
+
+    assert.deepEqual(model.overallStats(store), {
+        projects: 1,
+        activeProjects: 0,
+        total: 4,
+        completed: 2,
+        remaining: 2,
+        percent: 50,
+    });
+});
+
+test("overallStats with zero tasks reports 0% and never NaN", () => {
+    const store = model.addProject(model.emptyStore(), fixedProject("p1"));
+    assert.deepEqual(model.overallStats(store), {
+        projects: 1,
+        activeProjects: 0,
+        total: 0,
+        completed: 0,
+        remaining: 0,
+        percent: 0,
+    });
+});
+
+test("overallStats on an empty store is all zeros", () => {
+    assert.deepEqual(model.overallStats(model.emptyStore()), {
+        projects: 0,
+        activeProjects: 0,
+        total: 0,
+        completed: 0,
+        remaining: 0,
+        percent: 0,
+    });
+});
+
+// --- Dashboard: local dates -----------------------------------------
+
+test("localIsoDate formats the local calendar date with zero padding", () => {
+    assert.equal(model.localIsoDate(new Date(2026, 0, 5, 23, 30)), "2026-01-05");
+    assert.equal(model.localIsoDate(new Date(2026, 11, 31)), "2026-12-31");
+});
+
+// --- Dashboard: upcoming deadlines ----------------------------------
+
+// Shared setup. Today is "2026-11-30" in these tests.
+const deadlineStore = () => {
+    let store = model.emptyStore();
+    store = model.addProject(store, fixedProject("nodate", { name: "No date" }));
+    store = model.addProject(store, fixedProject("past", { name: "Past", targetDate: "2026-11-01" }));
+    store = model.addProject(store, fixedProject("today", { name: "Today", targetDate: "2026-11-30" }));
+    store = model.addProject(store, fixedProject("later", { name: "Later", targetDate: "2027-02-01" }));
+    store = model.addProject(store, fixedProject("soon", { name: "Soon", targetDate: "2026-12-05" }));
     store = model.addProject(
         store,
-        fixedProject("p2", { name: "Done one", status: "Completed" })
+        fixedProject("done", { name: "Done", targetDate: "2026-12-10", status: "Completed" })
     );
+    return store;
+};
 
-    assert.equal(model.overallStats(store).projects, 2);
-    assert.equal(model.overallStats(store).activeProjects, 1);
+test("upcomingDeadlines skips projects with no date, past dates and completed projects", () => {
+    const ids = model.upcomingDeadlines(deadlineStore(), "2026-11-30").map((p) => p.id);
+    assert.deepEqual(ids, ["today", "soon", "later"]);
+});
+
+test("upcomingDeadlines includes a project due today", () => {
+    const ids = model.upcomingDeadlines(deadlineStore(), "2026-11-30").map((p) => p.id);
+    assert.ok(ids.includes("today"));
+});
+
+test("upcomingDeadlines sorts the nearest deadline first", () => {
+    const names = model.upcomingDeadlines(deadlineStore(), "2026-11-30").map((p) => p.name);
+    assert.deepEqual(names, ["Today", "Soon", "Later"]);
+});
+
+test("upcomingDeadlines keeps store order for projects due the same day", () => {
+    let store = model.addProject(model.emptyStore(), fixedProject("a", { name: "A", targetDate: "2026-12-01" }));
+    store = model.addProject(store, fixedProject("b", { name: "B", targetDate: "2026-12-01" }));
+
+    const ids = model.upcomingDeadlines(store, "2026-11-30").map((p) => p.id);
+    assert.deepEqual(ids, ["a", "b"]);
+});
+
+test("upcomingDeadlines returns an empty list when nothing is upcoming", () => {
+    const store = model.addProject(model.emptyStore(), fixedProject("p1")); // no date
+    assert.deepEqual(model.upcomingDeadlines(store, "2026-11-30"), []);
+    assert.deepEqual(model.upcomingDeadlines(model.emptyStore(), "2026-11-30"), []);
+});
+
+test("upcomingDeadlines does not reorder the store's projects", () => {
+    const store = deadlineStore();
+    model.upcomingDeadlines(store, "2026-11-30");
+    assert.deepEqual(
+        store.projects.map((p) => p.id),
+        ["nodate", "past", "today", "later", "soon", "done"]
+    );
+});
+
+// --- Dashboard: tasks to focus on -----------------------------------
+
+// Tasks in order of creation: t1 and t5 are in the late project, t4 is in the
+// early one, t2 is in a project with no date, t3 is done, and t6 belongs to a
+// project that no longer exists.
+const focusStore = () => {
+    let store = model.emptyStore();
+    store = model.addProject(store, fixedProject("late", { name: "Late", targetDate: "2027-03-01" }));
+    store = model.addProject(store, fixedProject("early", { name: "Early", targetDate: "2026-12-05" }));
+    store = model.addProject(store, fixedProject("none", { name: "None" }));
+
+    store = model.addTask(store, fixedTask("t1", "late"));
+    store = model.addTask(store, fixedTask("t2", "none"));
+    store = model.addTask(store, fixedTask("t3", "early", { completed: true }));
+    store = model.addTask(store, fixedTask("t4", "early"));
+    store = model.addTask(store, fixedTask("t5", "late"));
+
+    // addTask refuses a missing project, so add the orphan directly. This is the
+    // kind of data that could only come from a damaged save.
+    store = { ...store, tasks: [...store.tasks, { id: "t6", projectId: "ghost", title: "Orphan", completed: false }] };
+    return store;
+};
+
+test("tasksToFocusOn returns only unfinished tasks", () => {
+    const ids = model.tasksToFocusOn(focusStore()).map((t) => t.id);
+    assert.ok(!ids.includes("t3"));
+    assert.equal(ids.length, 5);
+});
+
+test("tasksToFocusOn orders by project deadline, then store order, with undated and orphaned tasks last", () => {
+    const ids = model.tasksToFocusOn(focusStore()).map((t) => t.id);
+    assert.deepEqual(ids, ["t4", "t1", "t5", "t2", "t6"]);
+});
+
+test("tasksToFocusOn gives each task its project name and id", () => {
+    const [first] = model.tasksToFocusOn(focusStore());
+    assert.equal(first.title, "Task t4");
+    assert.equal(first.projectId, "early");
+    assert.equal(first.projectName, "Early");
+});
+
+test("tasksToFocusOn marks an orphaned task with a null project name", () => {
+    const orphan = model.tasksToFocusOn(focusStore()).find((t) => t.id === "t6");
+    assert.equal(orphan.projectName, null);
+    assert.equal(orphan.projectId, "ghost");
+});
+
+test("tasksToFocusOn returns an empty list when every task is done", () => {
+    let store = model.addProject(model.emptyStore(), fixedProject("p1"));
+    store = model.addTask(store, fixedTask("t1", "p1", { completed: true }));
+    assert.deepEqual(model.tasksToFocusOn(store), []);
+    assert.deepEqual(model.tasksToFocusOn(model.emptyStore()), []);
 });
 
 // --- Migration -------------------------------------------------------

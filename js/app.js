@@ -27,6 +27,11 @@ const BOARD = [
     { status: "Completed", listId: "colCompleted", countId: "countCompleted" },
 ];
 
+// The dashboard lists this many unfinished tasks. The rest are on the Tasks page.
+const FOCUS_LIMIT = 5;
+// The nearest this many upcoming deadlines are highlighted.
+const DEADLINE_HIGHLIGHT = 5;
+
 let store = loadStore();
 
 // Which project the shared project form is editing. null means "creating".
@@ -220,18 +225,144 @@ function createProjectCard(project, { showStatus = false } = {}) {
 
 function renderDashboard() {
     const s = model.overallStats(store);
-    const inProgress = store.projects.filter((p) => p.status === "In Progress").length;
-    const completed = store.projects.filter((p) => p.status === "Completed").length;
 
     $("statProjects").textContent = s.projects;
-    $("statActive").textContent = `${s.activeProjects} active`;
-    $("statInProgress").textContent = inProgress;
-    $("statCompleted").textContent = completed;
-    $("statTasks").textContent = `${s.completed} / ${s.total}`;
-    $("statPercent").textContent = `${s.percent}%`;
-    $("statBar").style.width = `${s.percent}%`;
+    $("statActive").textContent = s.activeProjects;
+    $("statTotalTasks").textContent = s.total;
+    $("statCompletedTasks").textContent = s.completed;
 
+    renderProgress(s);
+    renderDeadlines();
+    renderFocusTasks();
+    renderOverview();
     renderBoard();
+}
+
+// --- Dashboard sections: each one reads from the store, never stores anything
+
+// The track is the ARIA progressbar. The visible fill is only a picture of it.
+function renderProgress(s) {
+    const hasTasks = s.total > 0;
+
+    $("progressPercent").textContent = `${s.percent}%`;
+    $("progressBar").style.width = `${s.percent}%`;
+    $("progressDone").textContent = s.completed;
+    $("progressRemaining").textContent = s.remaining;
+    $("progressEmpty").hidden = hasTasks;
+
+    const track = $("progressTrack");
+    track.setAttribute("aria-valuenow", String(s.percent));
+    track.setAttribute(
+        "aria-valuetext",
+        hasTasks ? `${s.completed} of ${s.total} tasks done` : "No tasks yet"
+    );
+}
+
+// Links go to a project's workspace. The hash is built in one place.
+function projectHash(projectId) {
+    return `#/projects/${encodeURIComponent(projectId)}`;
+}
+
+function renderDeadlines() {
+    const deadlines = model.upcomingDeadlines(store, model.localIsoDate(new Date()));
+    const rows = deadlines.map((project, index) => deadlineRow(project, index < DEADLINE_HIGHLIGHT));
+
+    $("deadlineList").replaceChildren(...rows);
+    $("deadlineEmpty").hidden = deadlines.length > 0;
+}
+
+function deadlineRow(project, highlighted) {
+    const row = el(
+        "a",
+        highlighted
+            ? "flex items-center justify-between gap-3 rounded-xl bg-violet-500/15 px-4 py-3 transition-colors hover:bg-panel"
+            : "flex items-center justify-between gap-3 rounded-xl border border-line bg-card px-4 py-3 transition-colors hover:bg-panel"
+    );
+    row.href = projectHash(project.id);
+    row.append(
+        el("span", "min-w-0 break-words text-sm font-medium text-slate-100", project.name),
+        el(
+            "span",
+            highlighted ? "shrink-0 text-xs font-semibold text-violet-300" : "shrink-0 text-xs text-slate-400",
+            formatDate(project.targetDate)
+        )
+    );
+    return row;
+}
+
+function renderFocusTasks() {
+    const tasks = model.tasksToFocusOn(store);
+    const shown = tasks.slice(0, FOCUS_LIMIT);
+    const extra = tasks.length - shown.length;
+
+    $("focusList").replaceChildren(...shown.map(focusRow));
+    $("focusEmpty").hidden = tasks.length > 0;
+    $("focusMore").hidden = extra <= 0;
+    $("focusMore").textContent = `${extra} more unfinished in Tasks`;
+}
+
+// A task with no project (possible only from damaged data) isn't a link.
+function focusRow(task) {
+    const hasProject = task.projectName !== null;
+    const row = el(
+        hasProject ? "a" : "div",
+        "flex items-center gap-3 rounded-xl border border-line bg-card px-4 py-3 transition-colors hover:bg-panel"
+    );
+    if (hasProject) row.href = projectHash(task.projectId);
+
+    row.append(
+        el("span", "min-w-0 flex-1 break-words text-sm font-medium text-slate-100", task.title),
+        el("span", "shrink-0 rounded-md bg-panel px-2 py-0.5 text-xs text-slate-400", task.projectName ?? "Unknown project"),
+        el("span", "shrink-0 text-xs text-slate-500", "To do")
+    );
+    return row;
+}
+
+function renderOverview() {
+    $("overviewList").replaceChildren(...store.projects.map(overviewRow));
+    $("overviewEmpty").hidden = store.projects.length > 0;
+}
+
+// The whole row is a link to the project's workspace.
+function overviewRow(project) {
+    const stats = model.projectStats(store, project.id);
+    const row = el(
+        "a",
+        "flex flex-col gap-3 rounded-xl border border-line bg-card p-4 transition-colors hover:bg-panel"
+    );
+    row.href = projectHash(project.id);
+
+    const top = el("div", "flex items-start justify-between gap-3");
+    top.append(
+        el("span", "min-w-0 break-words font-semibold text-white", project.name),
+        el("span", "shrink-0 rounded-full bg-panel px-2.5 py-1 text-xs font-medium text-slate-300", project.status)
+    );
+
+    const bar = el("div", "h-1.5 w-full overflow-hidden rounded-full bg-panel");
+    const fill = el("div", "h-full rounded-full bg-violet-500 transition-all");
+    fill.style.width = `${stats.percent}%`;
+    bar.append(fill);
+
+    const footer = el("div", "flex items-center justify-between gap-3 text-xs");
+    footer.append(
+        el(
+            "span",
+            "text-slate-400",
+            stats.total === 0 ? "No tasks yet" : `${stats.completed} of ${stats.total} tasks done · ${stats.percent}%`
+        )
+    );
+    if (project.targetDate) {
+        footer.append(
+            el(
+                "span",
+                isOverdue(project) ? "shrink-0 text-red-400" : "shrink-0 text-slate-500",
+                `Due ${formatDate(project.targetDate)}`
+            )
+        );
+    }
+
+    row.append(top, bar, footer);
+    return row;
 }
 
 function renderBoard() {
