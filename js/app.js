@@ -32,6 +32,10 @@ let store = loadStore();
 // Which project the shared project form is editing. null means "creating".
 let editingProjectId = null;
 
+// If the form was opened from a workspace, the hash to return to when it
+// closes. null means stay on the Projects page.
+let formReturnHash = null;
+
 // --- Small helpers ---------------------------------------------------
 
 const $ = (id) => document.getElementById(id);
@@ -71,24 +75,44 @@ function update(nextStore) {
     renderAll();
 }
 
-// --- Routing: #/dashboard, #/tasks, ... -----------------------------
+// --- Routing: #/dashboard, #/tasks, ..., and #/projects/<id> for a workspace
 
-function currentRoute() {
-    const name = location.hash.replace("#/", "");
+// Reads the hash into a route name and, for a workspace, a project id.
+function parseRoute() {
+    const [name = "", rawId] = location.hash.replace("#/", "").split("/");
+
+    if (name === "projects" && rawId) {
+        return { route: "workspace", projectId: safeDecode(rawId) };
+    }
+
     // Object.hasOwn avoids matching built-ins like "constructor".
-    return Object.hasOwn(ROUTES, name) ? name : "dashboard";
+    const route = Object.hasOwn(ROUTES, name) ? name : "dashboard";
+    return { route, projectId: null };
+}
+
+// A hand-edited hash can hold bad percent-encoding, which would throw.
+// An empty id is treated as not found, so the workspace redirects.
+function safeDecode(text) {
+    try {
+        return decodeURIComponent(text);
+    } catch {
+        return "";
+    }
 }
 
 function showRoute() {
-    const route = currentRoute();
-    $("pageTitle").textContent = ROUTES[route];
+    const { route } = parseRoute();
+
+    // A workspace is part of Projects, so the nav and title treat it that way.
+    const navRoute = route === "workspace" ? "projects" : route;
+    $("pageTitle").textContent = ROUTES[navRoute];
 
     for (const section of document.querySelectorAll("[data-view]")) {
         section.hidden = section.dataset.view !== route;
     }
 
     for (const link of document.querySelectorAll("[data-route]")) {
-        const active = link.dataset.route === route;
+        const active = link.dataset.route === navRoute;
         link.classList.remove(...(active ? NAV_IDLE : NAV_ACTIVE));
         link.classList.add(...(active ? NAV_ACTIVE : NAV_IDLE));
         if (active) link.setAttribute("aria-current", "page");
@@ -97,6 +121,8 @@ function showRoute() {
 
     if (route === "tasks") taskInput.focus();
     if (route === "projects" && !$("projectForm").hidden) $("projectName").focus();
+
+    renderWorkspace();
 }
 
 // --- Rendering -------------------------------------------------------
@@ -106,6 +132,7 @@ function renderAll() {
     renderProjects();
     renderTaskForm();
     renderTasks();
+    renderWorkspace();
 }
 
 // Every number here is computed from the data. Nothing is stored on a project.
@@ -150,9 +177,17 @@ function createProjectCard(project, { showStatus = false } = {}) {
         );
     }
 
-    // Edit and Delete are separate buttons. The card itself has no click action,
-    // so clicking one of them can't trigger anything else.
+    // View, Edit and Delete are separate controls. The card itself has no click
+    // action, so clicking one of them can't trigger any of the others.
     const actions = el("div", "flex items-center gap-1 border-t border-line pt-3");
+
+    // A link, not a button: it navigates, so it works with middle-click too.
+    const viewLink = el(
+        "a",
+        "rounded-md px-2.5 py-1 text-sm font-medium text-violet-300 transition-colors hover:bg-panel",
+        "View"
+    );
+    viewLink.href = `#/projects/${encodeURIComponent(project.id)}`;
 
     const editButton = el(
         "button",
@@ -170,7 +205,7 @@ function createProjectCard(project, { showStatus = false } = {}) {
     deleteButton.type = "button";
     deleteButton.addEventListener("click", () => confirmDeleteProject(project));
 
-    actions.append(editButton, deleteButton);
+    actions.append(viewLink, editButton, deleteButton);
 
     card.append(
         header,
@@ -243,7 +278,9 @@ function renderTaskForm() {
     }
 }
 
-function createTaskItem(task, projectName) {
+// projectName is shown as a tag. The workspace passes null, because every
+// task there already belongs to the project on screen.
+function createTaskItem(task, projectName = null) {
     const item = el(
         "li",
         "flex items-center gap-3 rounded-xl border border-line bg-card px-4 py-3 transition-colors hover:border-violet-500/40"
@@ -267,13 +304,12 @@ function createTaskItem(task, projectName) {
         task.title
     );
 
-    const tag = el(
-        "span",
-        "shrink-0 rounded-md bg-panel px-2 py-0.5 text-xs text-slate-400",
-        projectName ?? "Unknown project"
-    );
-
-    label.append(checkbox, title, tag);
+    label.append(checkbox, title);
+    if (projectName !== null) {
+        label.append(
+            el("span", "shrink-0 rounded-md bg-panel px-2 py-0.5 text-xs text-slate-400", projectName)
+        );
+    }
 
     const deleteButton = el(
         "button",
@@ -291,10 +327,57 @@ function createTaskItem(task, projectName) {
 
 function renderTasks() {
     const names = new Map(store.projects.map((p) => [p.id, p.name]));
-    const items = store.tasks.map((task) => createTaskItem(task, names.get(task.projectId)));
+    const items = store.tasks.map((task) =>
+        createTaskItem(task, names.get(task.projectId) ?? "Unknown project")
+    );
 
     taskList.replaceChildren(...items);
     $("taskEmpty").hidden = store.tasks.length > 0;
+}
+
+// --- Project workspace: one project's progress and tasks -------------
+
+// The project shown in the workspace right now, or null if the page isn't a
+// workspace or the project no longer exists.
+function currentWorkspaceProject() {
+    const { route, projectId } = parseRoute();
+    return route === "workspace" ? model.findProject(store, projectId) : null;
+}
+
+// Fills the workspace from the store. Does nothing unless the workspace is
+// the current route, so it's safe to call from renderAll on every change.
+function renderWorkspace() {
+    const { route, projectId } = parseRoute();
+    if (route !== "workspace") return;
+
+    const project = model.findProject(store, projectId);
+    if (!project) {
+        // Unknown or deleted id: go back to the list rather than show an empty page.
+        location.hash = "#/projects";
+        return;
+    }
+
+    const stats = model.projectStats(store, project.id);
+    const overdue = isOverdue(project);
+
+    $("pageTitle").textContent = project.name;
+    $("workspaceStatus").textContent = project.status;
+    $("workspaceTargetDate").textContent = project.targetDate
+        ? `Due ${formatDate(project.targetDate)}`
+        : "No target date";
+    $("workspaceTargetDate").classList.toggle("text-red-400", overdue);
+    $("workspaceTargetDate").classList.toggle("text-slate-500", !overdue);
+    $("workspaceDescription").textContent = project.description || "No description yet";
+
+    $("workspacePercent").textContent = `${stats.percent}%`;
+    $("workspaceBar").style.width = `${stats.percent}%`;
+    $("workspaceTotal").textContent = stats.total;
+    $("workspaceCompleted").textContent = stats.completed;
+    $("workspaceRemaining").textContent = stats.remaining;
+
+    const tasks = model.tasksForProject(store, project.id);
+    $("workspaceTaskList").replaceChildren(...tasks.map((task) => createTaskItem(task)));
+    $("workspaceTaskEmpty").hidden = tasks.length > 0;
 }
 
 // --- Project form: one form for both creating and editing ------------
@@ -310,17 +393,27 @@ function openProjectForm(project = null) {
     $("projectError").textContent = "";
     $("projectForm").hidden = false;
 
+    // Opened from a workspace: remember it, so saving or cancelling returns there.
+    const { route } = parseRoute();
+    formReturnHash = route === "workspace" ? location.hash : null;
+
     // The form lives on the Projects page, so open that page too.
     // showRoute() moves focus into the form once the page is visible.
-    if (currentRoute() !== "projects") location.hash = "#/projects";
+    if (route !== "projects") location.hash = "#/projects";
     else $("projectName").focus();
 }
 
 function closeProjectForm() {
+    const returnHash = formReturnHash;
+    formReturnHash = null;
+
     editingProjectId = null;
     $("projectForm").hidden = true;
     $("projectForm").reset();
     $("projectError").textContent = "";
+
+    // If the project was deleted meanwhile, the workspace redirects to the list.
+    if (returnHash) location.hash = returnHash;
 }
 
 function confirmDeleteProject(project) {
@@ -345,28 +438,62 @@ const projectSelect = $("projectSelect");
 const taskList = $("taskList");
 const taskError = $("taskError");
 
+const workspaceTaskForm = $("workspaceTaskForm");
+const workspaceTaskInput = $("workspaceTaskName");
+const workspaceTaskError = $("workspaceTaskError");
+
+// --- Adding tasks: shared by the Tasks page and the workspace --------
+
+// Returns true if the task was added. On failure, the message goes into
+// errorEl and the store is unchanged.
+function addTaskToProject(title, projectId, errorEl) {
+    errorEl.textContent = "";
+    try {
+        // createTask validates the title; addTask checks the project exists.
+        const task = model.createTask({ title, projectId });
+        update(model.addTask(store, task));
+        return true;
+    } catch (err) {
+        errorEl.textContent = err.message;
+        return false;
+    }
+}
+
 // --- Events ----------------------------------------------------------
 
 taskForm.addEventListener("submit", (event) => {
     event.preventDefault();
-    taskError.textContent = "";
 
     if (store.projects.length === 0) {
         taskError.textContent = "Create a project before adding tasks.";
         return;
     }
 
-    try {
-        // createTask validates the title; addTask checks the project exists.
-        const task = model.createTask({
-            title: taskInput.value,
-            projectId: projectSelect.value,
-        });
-        update(model.addTask(store, task));
+    if (addTaskToProject(taskInput.value, projectSelect.value, taskError)) {
         taskInput.value = "";
-    } catch (err) {
-        taskError.textContent = err.message;
     }
+});
+
+workspaceTaskForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+
+    // Null only if the project was just deleted; the page is already redirecting.
+    const project = currentWorkspaceProject();
+    if (!project) return;
+
+    if (addTaskToProject(workspaceTaskInput.value, project.id, workspaceTaskError)) {
+        workspaceTaskInput.value = "";
+    }
+});
+
+$("workspaceEdit").addEventListener("click", () => {
+    const project = currentWorkspaceProject();
+    if (project) openProjectForm(project);
+});
+
+$("workspaceDelete").addEventListener("click", () => {
+    const project = currentWorkspaceProject();
+    if (project) confirmDeleteProject(project);
 });
 
 $("newProjectButton").addEventListener("click", () => openProjectForm());

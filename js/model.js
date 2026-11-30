@@ -125,10 +125,24 @@ export function deleteTask(store, taskId) {
     return { ...store, tasks: store.tasks.filter((t) => t.id !== taskId) };
 }
 
+// --- Lookups: read-only views into the store -------------------------
+
+// Returns the project with this id, or null if it doesn't exist (for
+// example, it was deleted in another tab).
+export function findProject(store, projectId) {
+    return store.projects.find((p) => p.id === projectId) ?? null;
+}
+
+// The only place that decides which tasks belong to a project. Views and
+// stats both use this, so they can't disagree about a project's tasks.
+export function tasksForProject(store, projectId) {
+    return store.tasks.filter((t) => t.projectId === projectId);
+}
+
 // --- Derived numbers: always computed, never stored ------------------
 
 export function projectStats(store, projectId) {
-    const tasks = store.tasks.filter((t) => t.projectId === projectId);
+    const tasks = tasksForProject(store, projectId);
     const total = tasks.length;
     const completed = tasks.filter((t) => t.completed).length;
 

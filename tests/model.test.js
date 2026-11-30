@@ -229,6 +229,79 @@ test("projectStats only counts tasks belonging to that project", () => {
     assert.equal(model.projectStats(store, "p2").total, 1);
 });
 
+// --- Workspace lookups -----------------------------------------------
+
+test("findProject returns the project with that id, or null", () => {
+    let store = model.addProject(model.emptyStore(), fixedProject("p1", { name: "One" }));
+    store = model.addProject(store, fixedProject("p2", { name: "Two" }));
+
+    assert.equal(model.findProject(store, "p2").name, "Two");
+    assert.equal(model.findProject(store, "missing"), null);
+    assert.equal(model.findProject(store, undefined), null);
+});
+
+test("findProject returns null for a project that was deleted", () => {
+    let store = model.addProject(model.emptyStore(), fixedProject("p1"));
+    store = model.deleteProject(store, "p1");
+    assert.equal(model.findProject(store, "p1"), null);
+});
+
+test("tasksForProject returns only that project's tasks, in store order", () => {
+    let store = model.addProject(model.emptyStore(), fixedProject("p1"));
+    store = model.addProject(store, fixedProject("p2"));
+    store = model.addTask(store, fixedTask("t1", "p1"));
+    store = model.addTask(store, fixedTask("t2", "p2"));
+    store = model.addTask(store, fixedTask("t3", "p1", { completed: true }));
+
+    assert.deepEqual(
+        model.tasksForProject(store, "p1").map((t) => t.id),
+        ["t1", "t3"]
+    );
+    assert.deepEqual(model.tasksForProject(store, "p2").map((t) => t.id), ["t2"]);
+});
+
+test("tasksForProject returns an empty list for a project with no tasks", () => {
+    const store = model.addProject(model.emptyStore(), fixedProject("p1"));
+    assert.deepEqual(model.tasksForProject(store, "p1"), []);
+});
+
+test("tasks added to a project keep that projectId", () => {
+    let store = model.addProject(model.emptyStore(), fixedProject("p1"));
+    store = model.addProject(store, fixedProject("p2"));
+
+    store = model.addTask(store, model.createTask({ title: "New", projectId: "p2" }, { id: "t1" }));
+
+    assert.equal(store.tasks[0].projectId, "p2");
+    assert.equal(model.tasksForProject(store, "p1").length, 0);
+});
+
+test("completing or deleting a task leaves its projectId unchanged", () => {
+    let store = model.addProject(model.emptyStore(), fixedProject("p1"));
+    store = model.addProject(store, fixedProject("p2"));
+    store = model.addTask(store, fixedTask("t1", "p1"));
+    store = model.addTask(store, fixedTask("t2", "p2"));
+
+    store = model.setTaskCompleted(store, "t1", true);
+    assert.equal(store.tasks.find((t) => t.id === "t1").projectId, "p1");
+
+    store = model.deleteTask(store, "t2");
+    assert.deepEqual(model.tasksForProject(store, "p1").map((t) => t.id), ["t1"]);
+    assert.equal(model.tasksForProject(store, "p2").length, 0);
+});
+
+test("projectStats for a project with only completed tasks shows 100%", () => {
+    let store = model.addProject(model.emptyStore(), fixedProject("p1"));
+    store = model.addTask(store, fixedTask("t1", "p1", { completed: true }));
+    store = model.addTask(store, fixedTask("t2", "p1", { completed: true }));
+
+    assert.deepEqual(model.projectStats(store, "p1"), {
+        total: 2,
+        completed: 2,
+        remaining: 0,
+        percent: 100,
+    });
+});
+
 test("overallStats counts active projects (not Completed)", () => {
     let store = model.addProject(model.emptyStore(), fixedProject("p1"));
     store = model.addProject(
