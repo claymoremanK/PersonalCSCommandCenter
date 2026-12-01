@@ -81,6 +81,20 @@ function backUp(raw) {
     }
 }
 
+// The text of a backup file: the store as readable JSON. parseStore reads it back.
+export function backupText(store) {
+    return JSON.stringify(store, null, 2);
+}
+
+// Keeps a copy of the data now stored, before something replaces it. Returns
+// false only if a copy was needed and couldn't be written, so the caller can
+// stop before losing anything. Nothing stored means nothing to keep.
+export function keepCopyBeforeReplacing() {
+    const raw = readRaw(STORE_KEY);
+    if (raw === null) return true;
+    return backUp(raw);
+}
+
 // Order of checks:
 //   1. A valid new-format store wins.
 //   2. If new-format data exists but can't be read, copy it aside first, so the

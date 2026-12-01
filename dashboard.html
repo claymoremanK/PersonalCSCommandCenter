@@ -340,8 +340,44 @@
         <section data-view="calendar" hidden>
           <p class="text-slate-500">Calendar is coming later.</p>
         </section>
-        <section data-view="settings" hidden>
-          <p class="text-slate-500">Settings are coming later.</p>
+        <!-- Settings: a summary, a backup download, restore from a backup file, and clear all data -->
+        <section data-view="settings" hidden class="flex flex-col gap-6">
+          <div class="flex flex-col gap-2">
+            <p id="settingsCounts" class="text-sm text-slate-400"></p>
+            <p id="settingsStatus" role="status" class="min-h-5 text-sm text-slate-300"></p>
+          </div>
+
+          <div class="flex flex-col gap-4 rounded-2xl border border-line bg-card p-5">
+            <div>
+              <h2 class="text-lg font-bold text-white">Back up your data</h2>
+              <p class="mt-1 text-sm text-slate-500">Download everything as a JSON file you can keep somewhere safe.</p>
+            </div>
+            <div>
+              <button id="exportButton" type="button"
+                class="rounded-xl bg-accent px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-accent-hover">Download backup</button>
+            </div>
+          </div>
+
+          <div class="flex flex-col gap-4 rounded-2xl border border-line bg-card p-5">
+            <div>
+              <h2 class="text-lg font-bold text-white">Restore from a backup</h2>
+              <p class="mt-1 text-sm text-slate-500">Replaces everything in the app with the contents of a backup file. A copy of your current data is kept first.</p>
+            </div>
+            <div>
+              <input id="importFile" type="file" accept=".json,application/json" class="text-sm text-slate-300">
+            </div>
+          </div>
+
+          <div class="flex flex-col gap-4 rounded-2xl border border-line bg-card p-5">
+            <div>
+              <h2 class="text-lg font-bold text-white">Clear all data</h2>
+              <p class="mt-1 text-sm text-slate-500">Deletes every project and task. Download a backup first if you might need them again.</p>
+            </div>
+            <div>
+              <button id="clearButton" type="button"
+                class="rounded-xl border border-line bg-panel px-5 py-2.5 text-sm font-semibold text-red-400 transition-colors hover:bg-card">Clear all data</button>
+            </div>
+          </div>
         </section>
 
       </main>

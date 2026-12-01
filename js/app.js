@@ -4,7 +4,14 @@
 //   user action -> model function returns a NEW store -> update() saves it -> renderAll()
 
 import * as model from "./model.js";
-import { loadStore, saveStore, parseStore, STORE_KEY } from "./storage.js";
+import {
+    loadStore,
+    saveStore,
+    parseStore,
+    backupText,
+    keepCopyBeforeReplacing,
+    STORE_KEY,
+} from "./storage.js";
 
 const ROUTES = {
     dashboard: "Dashboard",
@@ -162,6 +169,7 @@ function renderAll() {
     renderTaskForm();
     renderTasks();
     renderWorkspace();
+    renderSettings();
 }
 
 // Every number here is computed from the data. Nothing is stored on a project.
@@ -613,6 +621,89 @@ function confirmDeleteProject(project) {
     update(model.deleteProject(store, project.id));
 }
 
+// --- Settings: a summary, backup download, restore, and clear all data ---
+
+function setSettingsStatus(message) {
+    $("settingsStatus").textContent = message;
+}
+
+function plural(count, word) {
+    return count === 1 ? word : `${word}s`;
+}
+
+function renderSettings() {
+    const s = model.overallStats(store);
+    $("settingsCounts").textContent =
+        `${s.projects} ${plural(s.projects, "project")} and ${s.total} ${plural(s.total, "task")} saved in this browser.`;
+}
+
+// Downloads the current data as a JSON file named with today's date.
+function exportBackup() {
+    const blob = new Blob([backupText(store)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `command-center-backup-${model.localIsoDate(new Date())}.json`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+
+    // Some browsers need the download to start before the link is released.
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setSettingsStatus("Backup downloaded.");
+}
+
+// Reads a backup file and, once confirmed, replaces the data with it. The file
+// is checked first, so a wrong file changes nothing.
+async function restoreFromFile(file) {
+    setSettingsStatus("");
+
+    let text;
+    try {
+        text = await file.text();
+    } catch {
+        setSettingsStatus("Couldn't read that file. Nothing was changed.");
+        return;
+    }
+
+    const restored = parseStore(text);
+    if (restored === null) {
+        setSettingsStatus("That isn't a Command Center backup file. Nothing was changed.");
+        return;
+    }
+
+    const s = model.overallStats(restored);
+    const confirmed = window.confirm(
+        `Replace everything with this backup (${s.projects} ${plural(s.projects, "project")}, ` +
+            `${s.total} ${plural(s.total, "task")})? A copy of your current data is kept in this browser first.`
+    );
+    if (!confirmed) return;
+
+    if (!keepCopyBeforeReplacing()) {
+        setSettingsStatus("Couldn't keep a copy of your current data, so nothing was replaced.");
+        return;
+    }
+    if (update(restored)) setSettingsStatus("Backup restored.");
+}
+
+// Deletes everything after confirming, but keeps a copy of the old data first.
+function clearAllData() {
+    const confirmed = window.confirm(
+        "Delete all projects and tasks? Download a backup first if you may need them. " +
+            "The app keeps one hidden copy of your data in this browser, but it can't restore that copy."
+    );
+    if (!confirmed) return;
+
+    if (!keepCopyBeforeReplacing()) {
+        setSettingsStatus("Couldn't keep a copy of your current data, so nothing was deleted.");
+        return;
+    }
+
+    if (editingProjectId !== null) closeProjectForm();
+    if (update(model.emptyStore())) setSettingsStatus("All data deleted.");
+}
+
 // --- Elements we use often -------------------------------------------
 
 const taskForm = $("addTaskForm");
@@ -705,6 +796,16 @@ $("projectForm").addEventListener("submit", (event) => {
     } catch (err) {
         $("projectError").textContent = err.message;
     }
+});
+
+$("exportButton").addEventListener("click", exportBackup);
+$("clearButton").addEventListener("click", clearAllData);
+$("importFile").addEventListener("change", (event) => {
+    const input = event.target;
+    const file = input.files[0];
+    // Clear the picker so choosing the same file again still fires "change".
+    input.value = "";
+    if (file) restoreFromFile(file);
 });
 
 window.addEventListener("hashchange", showRoute);

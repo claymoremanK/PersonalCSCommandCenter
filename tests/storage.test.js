@@ -7,7 +7,15 @@ import assert from "node:assert/strict";
 import * as model from "../js/model.js";
 import * as storage from "../js/storage.js";
 
-const { STORE_KEY, SAVE_FAILED_MESSAGE, loadStore, saveStore, parseStore } = storage;
+const {
+    STORE_KEY,
+    SAVE_FAILED_MESSAGE,
+    loadStore,
+    saveStore,
+    parseStore,
+    backupText,
+    keepCopyBeforeReplacing,
+} = storage;
 const LEGACY_KEY = "myTasks";
 
 // A stand-in for the browser's localStorage. Set state.failWrites to make
@@ -158,4 +166,53 @@ test("two different damaged values each get their own backup", () => {
     loadStore();
 
     assert.equal(backupKeys().length, 2);
+});
+
+// --- backupText ------------------------------------------------------
+
+test("a backup file reads back as the same store", () => {
+    const store = oneProjectStore();
+    assert.deepEqual(parseStore(backupText(store)), store);
+});
+
+test("an empty store also makes a valid backup", () => {
+    assert.deepEqual(parseStore(backupText(model.emptyStore())), model.emptyStore());
+});
+
+test("a backup file that isn't a store is rejected", () => {
+    assert.equal(parseStore(backupText({ hello: "world" })), null);
+    assert.equal(parseStore("not a file at all"), null);
+});
+
+// --- keepCopyBeforeReplacing ----------------------------------------
+
+test("keepCopyBeforeReplacing copies the stored data exactly", () => {
+    const store = oneProjectStore();
+    fake.setItem(STORE_KEY, JSON.stringify(store));
+
+    assert.equal(keepCopyBeforeReplacing(), true);
+
+    assert.equal(backupKeys().length, 1);
+    assert.equal(fake.data.get(backupKeys()[0]), JSON.stringify(store));
+});
+
+test("keepCopyBeforeReplacing does nothing when nothing is stored", () => {
+    assert.equal(keepCopyBeforeReplacing(), true);
+    assert.deepEqual(backupKeys(), []);
+});
+
+test("keepCopyBeforeReplacing does not repeat an identical copy", () => {
+    fake.setItem(STORE_KEY, JSON.stringify(oneProjectStore()));
+
+    keepCopyBeforeReplacing();
+    keepCopyBeforeReplacing();
+
+    assert.equal(backupKeys().length, 1);
+});
+
+test("keepCopyBeforeReplacing reports failure when the copy can't be written", () => {
+    fake.setItem(STORE_KEY, JSON.stringify(oneProjectStore()));
+    fake.state.failWrites = true;
+
+    assert.equal(keepCopyBeforeReplacing(), false);
 });
