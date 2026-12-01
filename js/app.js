@@ -4,7 +4,7 @@
 //   user action -> model function returns a NEW store -> update() saves it -> renderAll()
 
 import * as model from "./model.js";
-import { loadStore, saveStore } from "./storage.js";
+import { loadStore, saveStore, parseStore, STORE_KEY } from "./storage.js";
 
 const ROUTES = {
     dashboard: "Dashboard",
@@ -32,7 +32,10 @@ const FOCUS_LIMIT = 5;
 // The nearest this many upcoming deadlines are highlighted.
 const DEADLINE_HIGHLIGHT = 5;
 
-let store = loadStore();
+// loadStore also returns a notice when saved data had to be set aside. It is
+// shown once the page is ready, at the end of this file.
+const loaded = loadStore();
+let store = loaded.store;
 
 // Which project the shared project form is editing. null means "creating".
 let editingProjectId = null;
@@ -66,18 +69,37 @@ function formatDate(iso) {
 }
 
 function isOverdue(project) {
-    if (!project.targetDate || project.status === "Completed") return false;
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    return parseDate(project.targetDate) < today;
+    return model.isOverdue(project, model.localIsoDate(new Date()));
 }
 
 // --- State -----------------------------------------------------------
 
+// Saves first, then changes the page. If the save fails, nothing changes on
+// screen and the banner explains why. Returns true if the save worked.
 function update(nextStore) {
+    try {
+        saveStore(nextStore);
+    } catch (err) {
+        showBanner(err.message);
+        return false;
+    }
     store = nextStore;
-    saveStore(store);
+    hideBanner();
     renderAll();
+    return true;
+}
+
+// One banner at the top of the page, for save failures and recovery notices.
+function showBanner(message) {
+    const banner = $("statusBanner");
+    banner.textContent = message;
+    banner.hidden = false;
+}
+
+function hideBanner() {
+    const banner = $("statusBanner");
+    banner.textContent = "";
+    banner.hidden = true;
 }
 
 // --- Routing: #/dashboard, #/tasks, ..., and #/projects/<id> for a workspace
@@ -232,6 +254,7 @@ function renderDashboard() {
     $("statCompletedTasks").textContent = s.completed;
 
     renderProgress(s);
+    renderAttention();
     renderDeadlines();
     renderFocusTasks();
     renderOverview();
@@ -261,6 +284,33 @@ function renderProgress(s) {
 // Links go to a project's workspace. The hash is built in one place.
 function projectHash(projectId) {
     return `#/projects/${encodeURIComponent(projectId)}`;
+}
+
+function renderAttention() {
+    const items = model.projectsNeedingAttention(store, model.localIsoDate(new Date()));
+
+    $("attentionList").replaceChildren(...items.map(attentionRow));
+    $("attentionEmpty").hidden = items.length > 0;
+}
+
+// Each row links to the project's workspace and says why it's listed.
+function attentionRow({ project, overdue, noTasks }) {
+    const row = el(
+        "a",
+        "flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-card px-4 py-3 transition-colors hover:bg-panel"
+    );
+    row.href = projectHash(project.id);
+
+    const reasons = el("span", "flex flex-wrap gap-2");
+    if (overdue) {
+        reasons.append(el("span", "rounded-md bg-panel px-2 py-0.5 text-xs font-medium text-red-400", "Overdue"));
+    }
+    if (noTasks) {
+        reasons.append(el("span", "rounded-md bg-panel px-2 py-0.5 text-xs text-slate-300", "In progress, no tasks"));
+    }
+
+    row.append(el("span", "min-w-0 break-words text-sm font-medium text-slate-100", project.name), reasons);
+    return row;
 }
 
 function renderDeadlines() {
@@ -582,8 +632,8 @@ function addTaskToProject(title, projectId, errorEl) {
     try {
         // createTask validates the title; addTask checks the project exists.
         const task = model.createTask({ title, projectId });
-        update(model.addTask(store, task));
-        return true;
+        // update() shows its own banner if the save fails, so the input is kept.
+        return update(model.addTask(store, task));
     } catch (err) {
         errorEl.textContent = err.message;
         return false;
@@ -647,15 +697,26 @@ $("projectForm").addEventListener("submit", (event) => {
         const next = editingProjectId
             ? model.updateProject(store, editingProjectId, fields)
             : model.addProject(store, model.createProject(fields));
-        update(next);
-        // Closing the form also means a double-click can't submit twice.
-        closeProjectForm();
+        // If the save failed, the form stays open with the banner showing.
+        // Closing it also means a double-click can't submit twice.
+        if (update(next)) closeProjectForm();
     } catch (err) {
         $("projectError").textContent = err.message;
     }
 });
 
 window.addEventListener("hashchange", showRoute);
+
+// Another tab saved changes. Take them, so this tab never saves an older copy
+// over them. The browser fires this only in the other tabs, not the one that saved.
+window.addEventListener("storage", (event) => {
+    if (event.key !== STORE_KEY) return;
+    const latest = parseStore(event.newValue);
+    // Deleted or unreadable: keep what this tab has.
+    if (latest === null) return;
+    store = latest;
+    renderAll();
+});
 
 // --- Start -----------------------------------------------------------
 
@@ -668,5 +729,6 @@ $("pageDate").textContent = new Date().toLocaleDateString(undefined, {
     day: "numeric",
 });
 
+if (loaded.notice) showBanner(loaded.notice);
 renderAll();
 showRoute();

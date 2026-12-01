@@ -189,14 +189,38 @@ export function upcomingDeadlines(store, todayIso) {
         .sort((a, b) => a.targetDate.localeCompare(b.targetDate));
 }
 
+// True if a project's target date has passed and it isn't finished yet.
+// todayIso is YYYY-MM-DD, so plain string comparison is enough.
+export function isOverdue(project, todayIso) {
+    return project.targetDate !== null && project.status !== "Completed" && project.targetDate < todayIso;
+}
+
+// Projects that need a look: overdue, or In Progress with no tasks yet. A project
+// can have both reasons. Overdue projects come first. Ties keep store order.
+export function projectsNeedingAttention(store, todayIso) {
+    return store.projects
+        .map((project) => ({
+            project,
+            overdue: isOverdue(project, todayIso),
+            noTasks: project.status === "In Progress" && tasksForProject(store, project.id).length === 0,
+        }))
+        .filter((item) => item.overdue || item.noTasks)
+        .sort((a, b) => Number(b.overdue) - Number(a.overdue));
+}
+
 // Unfinished tasks across all projects, ordered by their project's deadline.
 // Tasks in projects with no deadline come last. Tasks that tie keep their store
-// order. A task whose project is missing still appears, with projectName null.
+// order. Tasks in Completed projects are left out, because that work is done.
+// A task whose project is missing still appears, with projectName null.
 export function tasksToFocusOn(store) {
     const projectsById = new Map(store.projects.map((p) => [p.id, p]));
 
     return store.tasks
         .filter((t) => !t.completed)
+        .filter((t) => {
+            const project = projectsById.get(t.projectId);
+            return !project || project.status !== "Completed";
+        })
         .map((t) => {
             const project = projectsById.get(t.projectId) ?? null;
             return {

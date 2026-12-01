@@ -469,6 +469,65 @@ test("tasksToFocusOn returns an empty list when every task is done", () => {
 
 // --- Migration -------------------------------------------------------
 
+test("tasksToFocusOn leaves out tasks in Completed projects but keeps orphaned tasks", () => {
+    let store = model.addProject(model.emptyStore(), fixedProject("done", { name: "Done", status: "Completed" }));
+    store = model.addProject(store, fixedProject("open", { name: "Open" }));
+    store = model.addTask(store, fixedTask("t1", "done"));
+    store = model.addTask(store, fixedTask("t2", "open"));
+    store = { ...store, tasks: [...store.tasks, { id: "t3", projectId: "ghost", title: "Orphan", completed: false }] };
+
+    assert.deepEqual(model.tasksToFocusOn(store).map((t) => t.id), ["t2", "t3"]);
+});
+
+// --- Attention: overdue and idle projects ---------------------------
+
+test("isOverdue is true only for an unfinished project whose date has passed", () => {
+    const late = fixedProject("a", { name: "A", targetDate: "2026-11-01" });
+    const lateDone = fixedProject("b", { name: "B", targetDate: "2026-11-01", status: "Completed" });
+    const today = fixedProject("c", { name: "C", targetDate: "2026-11-30" });
+    const future = fixedProject("d", { name: "D", targetDate: "2027-01-01" });
+    const undated = fixedProject("e", { name: "E" });
+
+    assert.equal(model.isOverdue(late, "2026-11-30"), true);
+    assert.equal(model.isOverdue(lateDone, "2026-11-30"), false);
+    assert.equal(model.isOverdue(today, "2026-11-30"), false); // due today is not overdue yet
+    assert.equal(model.isOverdue(future, "2026-11-30"), false);
+    assert.equal(model.isOverdue(undated, "2026-11-30"), false);
+});
+
+test("projectsNeedingAttention lists overdue projects and In Progress projects with no tasks", () => {
+    let store = model.addProject(model.emptyStore(), fixedProject("idle", { name: "Idle", status: "In Progress" }));
+    store = model.addProject(store, fixedProject("late", { name: "Late", targetDate: "2026-11-01" }));
+    store = model.addProject(
+        store,
+        fixedProject("both", { name: "Both", status: "In Progress", targetDate: "2026-11-01" })
+    );
+    store = model.addProject(store, fixedProject("busy", { name: "Busy", status: "In Progress" }));
+    store = model.addProject(store, fixedProject("done", { name: "Done", status: "Completed", targetDate: "2026-11-01" }));
+    store = model.addProject(store, fixedProject("plan", { name: "Plan" })); // Planning, no tasks: fine
+    store = model.addTask(store, fixedTask("t1", "busy"));
+
+    const items = model.projectsNeedingAttention(store, "2026-11-30");
+
+    assert.deepEqual(
+        items.map((i) => [i.project.id, i.overdue, i.noTasks]),
+        [
+            ["late", true, false],
+            ["both", true, true],
+            ["idle", false, true],
+        ]
+    );
+});
+
+test("projectsNeedingAttention is empty when every project is on track", () => {
+    let store = model.addProject(model.emptyStore(), fixedProject("p1", { name: "Planning only" }));
+    store = model.addProject(store, fixedProject("p2", { name: "Working", status: "In Progress" }));
+    store = model.addTask(store, fixedTask("t1", "p2"));
+
+    assert.deepEqual(model.projectsNeedingAttention(store, "2026-11-30"), []);
+    assert.deepEqual(model.projectsNeedingAttention(model.emptyStore(), "2026-11-30"), []);
+});
+
 test("migrateLegacyTasks moves old tasks into a General project", () => {
     const legacy = [
         { id: 1, title: "Make one interaction work.", completed: true },

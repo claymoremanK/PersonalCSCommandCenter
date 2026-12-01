@@ -51,6 +51,9 @@
 
       <main class="mx-auto flex max-w-7xl flex-col gap-8 px-4 py-8 sm:px-8">
 
+        <!-- Shown on every page: a failed save, or a notice about recovered data. Hidden until needed. -->
+        <p id="statusBanner" role="alert" hidden class="rounded-xl border border-line bg-panel px-4 py-3 text-sm text-red-400"></p>
+
         <!-- Dashboard: a summary of the projects and tasks already stored. Nothing here is saved separately. -->
         <section data-view="dashboard" hidden class="flex flex-col gap-8">
 
@@ -128,6 +131,13 @@
                 <dd id="progressRemaining" class="mt-1 text-lg font-bold text-white">0</dd>
               </div>
             </dl>
+          </div>
+
+          <!-- Needs attention: overdue projects, and In Progress projects with no tasks yet -->
+          <div class="flex flex-col gap-4 rounded-2xl border border-line bg-card p-5">
+            <h2 class="text-lg font-bold text-white">Needs attention</h2>
+            <div id="attentionList" class="flex flex-col gap-2"></div>
+            <p id="attentionEmpty" hidden class="text-sm text-slate-500">Nothing needs attention right now.</p>
           </div>
 
           <!-- Deadlines and focus tasks, side by side on medium screens and up -->
