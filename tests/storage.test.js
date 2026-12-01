@@ -18,6 +18,10 @@ function fakeLocalStorage() {
     return {
         data,
         state,
+        get length() {
+            return data.size;
+        },
+        key: (i) => [...data.keys()][i] ?? null,
         getItem: (key) => (data.has(key) ? data.get(key) : null),
         setItem: (key, value) => {
             if (state.failWrites) throw new Error("QuotaExceededError");
@@ -135,4 +139,23 @@ test("loadStore prefers the new store over the old list when both exist", () => 
     fake.setItem(LEGACY_KEY, JSON.stringify([{ id: 1, title: "Old task", completed: false }]));
 
     assert.deepEqual(loadStore().store, store);
+});
+
+test("loading the same damaged data again does not add another backup", () => {
+    fake.setItem(STORE_KEY, "{not json");
+
+    loadStore();
+    loadStore();
+    loadStore();
+
+    assert.equal(backupKeys().length, 1);
+});
+
+test("two different damaged values each get their own backup", () => {
+    fake.setItem(STORE_KEY, "{first");
+    loadStore();
+    fake.setItem(STORE_KEY, "{second");
+    loadStore();
+
+    assert.equal(backupKeys().length, 2);
 });

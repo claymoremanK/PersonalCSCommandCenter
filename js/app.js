@@ -74,13 +74,15 @@ function isOverdue(project) {
 
 // --- State -----------------------------------------------------------
 
-// Saves first, then changes the page. If the save fails, nothing changes on
-// screen and the banner explains why. Returns true if the save worked.
+// Saves first, then changes the page. If the save fails, the page is redrawn
+// from the saved data and a banner explains why. Returns true if the save worked.
 function update(nextStore) {
     try {
         saveStore(nextStore);
     } catch (err) {
         showBanner(err.message);
+        // Redraw from the saved data, so controls such as checkboxes show what is really stored.
+        renderAll();
         return false;
     }
     store = nextStore;

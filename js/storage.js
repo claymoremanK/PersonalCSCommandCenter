@@ -50,11 +50,30 @@ export function saveStore(store) {
     }
 }
 
-// Copies unreadable data under a new key before anything replaces it.
-// Returns true if the copy was written.
-function backUp(raw) {
-    const key = `${STORE_KEY}.backup-${Date.now()}`;
+const BACKUP_PREFIX = `${STORE_KEY}.backup-`;
+
+// The keys of every backup copy kept so far. Reads the storage's own index,
+// so it works with any Storage object.
+function backupKeys() {
+    const keys = [];
     try {
+        for (let i = 0; i < localStorage.length; i++) {
+            const key = localStorage.key(i);
+            if (key && key.startsWith(BACKUP_PREFIX)) keys.push(key);
+        }
+    } catch {
+        // Storage can't be read, so there are no backups we can see.
+    }
+    return keys;
+}
+
+// Keeps a copy of text under a new backup key. If an identical copy is already
+// kept, nothing is written, so reloading a damaged page doesn't pile up copies.
+// Returns true if the text is safely kept.
+function backUp(raw) {
+    try {
+        if (backupKeys().some((key) => localStorage.getItem(key) === raw)) return true;
+        const key = `${BACKUP_PREFIX}${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
         localStorage.setItem(key, raw);
         return true;
     } catch {
