@@ -208,6 +208,14 @@ export function projectsNeedingAttention(store, todayIso) {
         .sort((a, b) => Number(b.overdue) - Number(a.overdue));
 }
 
+// Orders two YYYY-MM-DD dates, nearest first. A null date (no deadline) comes last.
+function byDeadline(a, b) {
+    if (a === b) return 0;
+    if (a === null) return 1;
+    if (b === null) return -1;
+    return a.localeCompare(b);
+}
+
 // Unfinished tasks across all projects, ordered by their project's deadline.
 // Tasks in projects with no deadline come last. Tasks that tie keep their store
 // order. Tasks in Completed projects are left out, because that work is done.
@@ -231,12 +239,95 @@ export function tasksToFocusOn(store) {
                 targetDate: project ? project.targetDate : null,
             };
         })
-        .sort((a, b) => {
-            if (a.targetDate === b.targetDate) return 0;
-            if (a.targetDate === null) return 1;
-            if (b.targetDate === null) return -1;
-            return a.targetDate.localeCompare(b.targetDate);
+        .sort((a, b) => byDeadline(a.targetDate, b.targetDate));
+}
+
+// --- Tasks page: filters and sorting, derived only --------------------
+
+const TASK_STATUS_FILTERS = {
+    all: () => true,
+    open: (task) => !task.completed,
+    done: (task) => task.completed,
+};
+
+// Tasks for the Tasks page, with the project name and deadline on each row.
+//   status:    "all", "open" or "done"
+//   projectId: null for every project, or one project's id
+//   sort:      "added" keeps store order; "deadline" puts the nearest project deadline first
+// Tasks with no deadline come last. A task whose project is missing still
+// appears (projectName null), but only when no single project is chosen.
+export function filteredTasks(store, { status = "all", projectId = null, sort = "added" } = {}) {
+    if (!Object.hasOwn(TASK_STATUS_FILTERS, status)) throw new Error(`Unknown task filter: ${status}`);
+    if (sort !== "added" && sort !== "deadline") throw new Error(`Unknown sort: ${sort}`);
+
+    const projectsById = new Map(store.projects.map((p) => [p.id, p]));
+
+    const rows = store.tasks
+        .filter(TASK_STATUS_FILTERS[status])
+        .filter((t) => projectId === null || t.projectId === projectId)
+        .map((t) => {
+            const project = projectsById.get(t.projectId) ?? null;
+            return {
+                id: t.id,
+                title: t.title,
+                completed: t.completed,
+                projectId: t.projectId,
+                projectName: project ? project.name : null,
+                targetDate: project ? project.targetDate : null,
+            };
         });
+
+    if (sort === "deadline") rows.sort((a, b) => byDeadline(a.targetDate, b.targetDate));
+    return rows;
+}
+
+// --- Calendar: one month as weeks of seven days, derived only ---------
+
+// month is 1 to 12. Weeks start on Sunday. Days before and after the month are
+// included so the first and last weeks are complete; inMonth tells them apart.
+// Dates are built in UTC, so daylight saving time can't move a day.
+export function monthGrid(year, month, todayIso) {
+    const firstWeekday = new Date(Date.UTC(year, month - 1, 1)).getUTCDay();
+    const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    const weekCount = Math.ceil((firstWeekday + daysInMonth) / 7);
+
+    const weeks = [];
+    for (let week = 0; week < weekCount; week++) {
+        const days = [];
+        for (let column = 0; column < 7; column++) {
+            // offset 0 is the 1st of the month; negative offsets are the days before it.
+            const offset = week * 7 + column - firstWeekday;
+            const date = new Date(Date.UTC(year, month - 1, offset + 1));
+            const iso = isoFromUtc(date);
+            days.push({
+                iso,
+                day: date.getUTCDate(),
+                inMonth: offset >= 0 && offset < daysInMonth,
+                isToday: iso === todayIso,
+            });
+        }
+        weeks.push(days);
+    }
+    return weeks;
+}
+
+function isoFromUtc(date) {
+    const month = String(date.getUTCMonth() + 1).padStart(2, "0");
+    const day = String(date.getUTCDate()).padStart(2, "0");
+    return `${date.getUTCFullYear()}-${month}-${day}`;
+}
+
+// Projects grouped by target date: a Map from YYYY-MM-DD to projects, in store order.
+// Projects with no target date are left out.
+export function projectsByDate(store) {
+    const byDate = new Map();
+    for (const project of store.projects) {
+        if (project.targetDate === null) continue;
+        const list = byDate.get(project.targetDate) ?? [];
+        list.push(project);
+        byDate.set(project.targetDate, list);
+    }
+    return byDate;
 }
 
 // --- Migration from the old flat `myTasks` format --------------------

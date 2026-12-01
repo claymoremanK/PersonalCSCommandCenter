@@ -169,6 +169,7 @@ function renderAll() {
     renderTaskForm();
     renderTasks();
     renderWorkspace();
+    renderCalendar();
     renderSettings();
 }
 
@@ -366,13 +367,14 @@ function focusRow(task) {
     const hasProject = task.projectName !== null;
     const row = el(
         hasProject ? "a" : "div",
-        "flex items-center gap-3 rounded-xl border border-line bg-card px-4 py-3 transition-colors hover:bg-panel"
+        "flex flex-wrap items-center gap-3 rounded-xl border border-line bg-card px-4 py-3 transition-colors hover:bg-panel"
     );
     if (hasProject) row.href = projectHash(task.projectId);
 
+    // The project tag may wrap on a narrow screen, so a long name can't push the row wider than the page.
     row.append(
         el("span", "min-w-0 flex-1 break-words text-sm font-medium text-slate-100", task.title),
-        el("span", "shrink-0 rounded-md bg-panel px-2 py-0.5 text-xs text-slate-400", task.projectName ?? "Unknown project"),
+        el("span", "max-w-full break-words rounded-md bg-panel px-2 py-0.5 text-xs text-slate-400", task.projectName ?? "Unknown project"),
         el("span", "shrink-0 text-xs text-slate-500", "To do")
     );
     return row;
@@ -452,20 +454,23 @@ function renderProjects() {
     $("projectsEmpty").hidden = store.projects.length > 0;
 }
 
+// Both task forms (the header quick add and the Tasks page) list the same projects.
 function renderTaskForm() {
-    // Keep the user's selection if that project still exists.
-    const previous = projectSelect.value;
+    for (const select of [projectSelect, quickAddProject]) {
+        // Keep the user's selection if that project still exists.
+        const previous = select.value;
 
-    const options = store.projects.map((p) => {
-        const option = document.createElement("option");
-        option.value = p.id;
-        option.textContent = p.name;
-        return option;
-    });
-    projectSelect.replaceChildren(...options);
+        const options = store.projects.map((p) => {
+            const option = document.createElement("option");
+            option.value = p.id;
+            option.textContent = p.name;
+            return option;
+        });
+        select.replaceChildren(...options);
 
-    if (store.projects.some((p) => p.id === previous)) {
-        projectSelect.value = previous;
+        if (store.projects.some((p) => p.id === previous)) {
+            select.value = previous;
+        }
     }
 }
 
@@ -516,14 +521,31 @@ function createTaskItem(task, projectName = null) {
     return item;
 }
 
+// What the Tasks page shows. Kept in memory only, so a reload starts with All tasks.
+const taskFilter = { status: "all", projectId: null, sort: "added" };
+
+// The project list in the filter. If the chosen project was deleted, go back to All projects.
+function renderTaskFilterOptions() {
+    if (taskFilter.projectId !== null && !store.projects.some((p) => p.id === taskFilter.projectId)) {
+        taskFilter.projectId = null;
+    }
+
+    const allOption = new Option("All projects", "");
+    const projectOptions = store.projects.map((p) => new Option(p.name, p.id));
+    taskProjectFilter.replaceChildren(allOption, ...projectOptions);
+    taskProjectFilter.value = taskFilter.projectId ?? "";
+}
+
 function renderTasks() {
-    const names = new Map(store.projects.map((p) => [p.id, p.name]));
-    const items = store.tasks.map((task) =>
-        createTaskItem(task, names.get(task.projectId) ?? "Unknown project")
-    );
+    renderTaskFilterOptions();
+
+    const rows = model.filteredTasks(store, taskFilter);
+    const items = rows.map((row) => createTaskItem(row, row.projectName ?? "Unknown project"));
 
     taskList.replaceChildren(...items);
+    // "No tasks yet" only when there are none at all. Otherwise the filters are hiding them.
     $("taskEmpty").hidden = store.tasks.length > 0;
+    $("taskNoMatch").hidden = store.tasks.length === 0 || rows.length > 0;
 }
 
 // --- Project workspace: one project's progress and tasks -------------
@@ -621,6 +643,99 @@ function confirmDeleteProject(project) {
     update(model.deleteProject(store, project.id));
 }
 
+// --- Calendar: one month at a time; each project shows on its target date ---
+
+// Chips shown per day before "+N more". Keeps a day cell readable on a phone.
+const CALENDAR_CHIP_LIMIT = 3;
+
+// The month on screen. Starts on the current month. It isn't stored, so a reload resets it.
+const calendarView = (() => {
+    const now = new Date();
+    return { year: now.getFullYear(), month: now.getMonth() + 1 };
+})();
+
+function shiftCalendarMonth(delta) {
+    const index = calendarView.year * 12 + (calendarView.month - 1) + delta;
+    calendarView.year = Math.floor(index / 12);
+    calendarView.month = (index % 12) + 1;
+    renderCalendar();
+}
+
+function goToTodayMonth() {
+    const now = new Date();
+    calendarView.year = now.getFullYear();
+    calendarView.month = now.getMonth() + 1;
+    renderCalendar();
+}
+
+// Weekday names for the header row. Uses fixed UTC dates, so the names don't depend on today.
+function renderCalendarWeekdays() {
+    const names = Array.from({ length: 7 }, (_, i) =>
+        el(
+            "span",
+            "bg-panel py-2 text-center text-xs font-semibold text-slate-500",
+            new Date(Date.UTC(2026, 0, 4 + i)).toLocaleDateString(undefined, { weekday: "short", timeZone: "UTC" })
+        )
+    );
+    $("calendarWeekdays").replaceChildren(...names);
+}
+
+function renderCalendar() {
+    const { year, month } = calendarView;
+    const weeks = model.monthGrid(year, month, model.localIsoDate(new Date()));
+    const byDate = model.projectsByDate(store);
+
+    $("calendarTitle").textContent = new Date(Date.UTC(year, month - 1, 1)).toLocaleDateString(undefined, {
+        month: "long",
+        year: "numeric",
+        timeZone: "UTC",
+    });
+
+    const days = weeks.flat();
+    const cells = days.map((day) => calendarCell(day, byDate.get(day.iso) ?? []));
+    $("calendarGrid").replaceChildren(...cells);
+
+    const hasProjectThisMonth = days.some((day) => day.inMonth && byDate.has(day.iso));
+    $("calendarEmpty").hidden = hasProjectThisMonth;
+}
+
+// One day. Days outside the month are dimmed, so the grid still looks complete.
+function calendarCell(day, projects) {
+    const cell = el(
+        "div",
+        day.inMonth ? "flex min-h-24 min-w-0 flex-col gap-1 bg-card p-1.5" : "flex min-h-24 min-w-0 flex-col gap-1 bg-panel p-1.5"
+    );
+
+    const number = day.isToday
+        ? el("span", "grid size-6 place-items-center rounded-full bg-accent text-xs font-semibold text-white", String(day.day))
+        : el(
+              "span",
+              day.inMonth ? "px-1 text-xs font-medium text-slate-300" : "px-1 text-xs text-slate-600",
+              String(day.day)
+          );
+    cell.append(number);
+
+    const shown = projects.slice(0, CALENDAR_CHIP_LIMIT);
+    for (const project of shown) cell.append(calendarChip(project));
+
+    const extra = projects.length - shown.length;
+    if (extra > 0) cell.append(el("span", "px-1 text-[11px] text-slate-500", `+${extra} more`));
+
+    return cell;
+}
+
+// A project's name on its target date. Overdue is red, finished is muted. Both link to the workspace.
+function calendarChip(project) {
+    let tone = "bg-violet-500/15 text-violet-200 hover:bg-violet-500/25";
+    if (isOverdue(project)) tone = "bg-red-500/15 text-red-300 hover:bg-red-500/25";
+    if (project.status === "Completed") tone = "bg-panel text-slate-500 line-through hover:bg-card";
+
+    const chip = el("a", `truncate rounded-md px-1.5 py-0.5 text-[11px] transition-colors ${tone}`, project.name);
+    chip.href = projectHash(project.id);
+    chip.title = `${project.name}: ${project.status}`;
+    return chip;
+}
+
 // --- Settings: a summary, backup download, restore, and clear all data ---
 
 function setSettingsStatus(message) {
@@ -716,6 +831,15 @@ const workspaceTaskForm = $("workspaceTaskForm");
 const workspaceTaskInput = $("workspaceTaskName");
 const workspaceTaskError = $("workspaceTaskError");
 
+const quickAddForm = $("quickAddForm");
+const quickAddName = $("quickAddName");
+const quickAddProject = $("quickAddProject");
+const quickAddError = $("quickAddError");
+
+const taskStatusFilter = $("taskStatusFilter");
+const taskProjectFilter = $("taskProjectFilter");
+const taskSort = $("taskSort");
+
 // --- Adding tasks: shared by the Tasks page and the workspace --------
 
 // Returns true if the task was added. On failure, the message goes into
@@ -798,6 +922,36 @@ $("projectForm").addEventListener("submit", (event) => {
     }
 });
 
+quickAddForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+
+    if (store.projects.length === 0) {
+        quickAddError.textContent = "Create a project before adding tasks.";
+        return;
+    }
+
+    if (addTaskToProject(quickAddName.value, quickAddProject.value, quickAddError)) {
+        quickAddName.value = "";
+    }
+});
+
+taskStatusFilter.addEventListener("change", () => {
+    taskFilter.status = taskStatusFilter.value;
+    renderTasks();
+});
+taskProjectFilter.addEventListener("change", () => {
+    taskFilter.projectId = taskProjectFilter.value || null;
+    renderTasks();
+});
+taskSort.addEventListener("change", () => {
+    taskFilter.sort = taskSort.value;
+    renderTasks();
+});
+
+$("calendarPrev").addEventListener("click", () => shiftCalendarMonth(-1));
+$("calendarNext").addEventListener("click", () => shiftCalendarMonth(1));
+$("calendarToday").addEventListener("click", goToTodayMonth);
+
 $("exportButton").addEventListener("click", exportBackup);
 $("clearButton").addEventListener("click", clearAllData);
 $("importFile").addEventListener("change", (event) => {
@@ -833,5 +987,6 @@ $("pageDate").textContent = new Date().toLocaleDateString(undefined, {
 });
 
 if (loaded.notice) showBanner(loaded.notice);
+renderCalendarWeekdays();
 renderAll();
 showRoute();

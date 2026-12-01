@@ -572,3 +572,121 @@ test("isStore rejects corrupted data instead of letting it crash the UI", () => 
     );
     assert.equal(model.isStore({ version: 2, projects: [null], tasks: [] }), false);
 });
+
+// --- Tasks page: filters and sorting ----------------------------------
+
+function filterStore() {
+    let store = model.emptyStore();
+    store = model.addProject(store, fixedProject("p1", { name: "Late", targetDate: "2027-03-01" }));
+    store = model.addProject(store, fixedProject("p2", { name: "Soon", targetDate: "2026-12-10" }));
+    store = model.addProject(store, fixedProject("p3", { name: "Undated" }));
+    // Tasks: t1 open in Late, t2 done in Soon, t3 open in Undated, t5 open in Soon.
+    // t4 belongs to a project that doesn't exist (damaged data).
+    store.tasks = [
+        fixedTask("t1", "p1"),
+        fixedTask("t2", "p2", { completed: true }),
+        fixedTask("t3", "p3"),
+        fixedTask("t4", "ghost"),
+        fixedTask("t5", "p2"),
+    ];
+    return store;
+}
+
+const ids = (rows) => rows.map((r) => r.id);
+
+test("filteredTasks with no options returns every task in store order", () => {
+    assert.deepEqual(ids(model.filteredTasks(filterStore())), ["t1", "t2", "t3", "t4", "t5"]);
+});
+
+test("filteredTasks filters by open and done", () => {
+    const store = filterStore();
+    assert.deepEqual(ids(model.filteredTasks(store, { status: "open" })), ["t1", "t3", "t4", "t5"]);
+    assert.deepEqual(ids(model.filteredTasks(store, { status: "done" })), ["t2"]);
+});
+
+test("filteredTasks filters by one project", () => {
+    assert.deepEqual(ids(model.filteredTasks(filterStore(), { projectId: "p2" })), ["t2", "t5"]);
+});
+
+test("filteredTasks combines status and project", () => {
+    const rows = model.filteredTasks(filterStore(), { status: "open", projectId: "p2" });
+    assert.deepEqual(ids(rows), ["t5"]);
+});
+
+test("filteredTasks sorted by deadline puts the nearest first and undated last", () => {
+    const rows = model.filteredTasks(filterStore(), { status: "open", sort: "deadline" });
+    // t5 is due 2026-12-10, t1 on 2027-03-01. t3 and t4 have no deadline and keep store order.
+    assert.deepEqual(ids(rows), ["t5", "t1", "t3", "t4"]);
+});
+
+test("filteredTasks shows a missing project as null, and only when no project is chosen", () => {
+    const store = filterStore();
+    const orphan = model.filteredTasks(store, { status: "open" }).find((r) => r.id === "t4");
+    assert.equal(orphan.projectName, null);
+    assert.deepEqual(model.filteredTasks(store, { projectId: "ghost" }).map((r) => r.id), ["t4"]);
+});
+
+test("filteredTasks returns nothing for a project that doesn't exist", () => {
+    assert.deepEqual(model.filteredTasks(filterStore(), { projectId: "nope" }), []);
+});
+
+test("filteredTasks rejects unknown filters and sorts", () => {
+    assert.throws(() => model.filteredTasks(filterStore(), { status: "later" }), /Unknown task filter/);
+    assert.throws(() => model.filteredTasks(filterStore(), { status: "constructor" }), /Unknown task filter/);
+    assert.throws(() => model.filteredTasks(filterStore(), { sort: "random" }), /Unknown sort/);
+});
+
+// --- Calendar: month grid and projects by date -------------------------
+
+test("monthGrid: December 2026 starts on Tuesday and fills whole weeks", () => {
+    const weeks = model.monthGrid(2026, 12, "2000-01-01");
+    assert.equal(weeks.length, 5);
+    assert.ok(weeks.every((w) => w.length === 7));
+
+    const first = weeks[0][0];
+    assert.equal(first.iso, "2026-11-29");
+    assert.equal(first.inMonth, false);
+
+    const dec1 = weeks[0][2];
+    assert.equal(dec1.iso, "2026-12-01");
+    assert.equal(dec1.day, 1);
+    assert.equal(dec1.inMonth, true);
+
+    const last = weeks[4][6];
+    assert.equal(last.iso, "2027-01-02");
+    assert.equal(last.inMonth, false);
+});
+
+test("monthGrid: a month that starts on Sunday has no leading days", () => {
+    // February 2026 starts on a Sunday and has 28 days, so it fills exactly 4 weeks.
+    const weeks = model.monthGrid(2026, 2, "2000-01-01");
+    assert.equal(weeks.length, 4);
+    assert.equal(weeks[0][0].iso, "2026-02-01");
+    assert.equal(weeks[0][0].inMonth, true);
+});
+
+test("monthGrid: a leap February has 29 days in the month", () => {
+    const weeks = model.monthGrid(2028, 2, "2000-01-01");
+    const inMonth = weeks.flat().filter((d) => d.inMonth);
+    assert.equal(inMonth.length, 29);
+    assert.equal(inMonth.at(-1).iso, "2028-02-29");
+});
+
+test("monthGrid marks only today's cell, and none if today is outside the grid", () => {
+    const marked = model.monthGrid(2026, 12, "2026-12-15").flat().filter((d) => d.isToday);
+    assert.deepEqual(marked.map((d) => d.iso), ["2026-12-15"]);
+
+    const none = model.monthGrid(2026, 12, "2025-01-01").flat().filter((d) => d.isToday);
+    assert.deepEqual(none, []);
+});
+
+test("projectsByDate groups projects by target date, skipping undated ones", () => {
+    let store = model.emptyStore();
+    store = model.addProject(store, fixedProject("a", { name: "A", targetDate: "2026-12-10" }));
+    store = model.addProject(store, fixedProject("b", { name: "B" }));
+    store = model.addProject(store, fixedProject("c", { name: "C", targetDate: "2026-12-10" }));
+
+    const byDate = model.projectsByDate(store);
+    assert.deepEqual(byDate.get("2026-12-10").map((p) => p.id), ["a", "c"]);
+    assert.equal(byDate.size, 1);
+});
