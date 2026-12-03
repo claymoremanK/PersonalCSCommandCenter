@@ -4,7 +4,10 @@
   "description": "Personal CS command center: projects, tasks, and progress tracking.",
   "type": "module",
   "scripts": {
-    "test": "node --test"
+    "start": "node serve.js",
+    "test": "node --test",
+    "build:css": "tailwindcss -i ./input.css -o ./output.css",
+    "watch:css": "tailwindcss -i ./input.css -o ./output.css --watch"
   },
   "keywords": [],
   "author": "",

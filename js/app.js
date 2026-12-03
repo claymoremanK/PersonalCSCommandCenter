@@ -51,6 +51,17 @@ let editingProjectId = null;
 // closes. null means stay on the Projects page.
 let formReturnHash = null;
 
+// The task being renamed right now, or null. Rows are rebuilt on every render,
+// so each row reads this to decide whether to draw itself as a form.
+let editingTaskId = null;
+
+// What was typed in the rename box when a save failed, so a retry keeps it.
+let editingDraft = null;
+
+// Where keyboard focus should go after the next render. null means "back where
+// it was". See renderAll.
+let pendingFocusKey = null;
+
 // --- Small helpers ---------------------------------------------------
 
 const $ = (id) => document.getElementById(id);
@@ -139,6 +150,19 @@ function safeDecode(text) {
 function showRoute() {
     const { route } = parseRoute();
 
+    // The project form lives on the Projects page. Leaving that page abandons
+    // it, so a later Cancel can't jump back to a workspace from long ago.
+    if (route !== "projects" && !$("projectForm").hidden) discardProjectForm();
+
+    // A half-typed task rename doesn't survive leaving the page. Redraw, so the
+    // row isn't still an editor when you come back.
+    if (editingTaskId !== null) {
+        editingTaskId = null;
+        editingDraft = null;
+        renderAll();
+    }
+    setSettingsStatus("");
+
     // A workspace is part of Projects, so the nav and title treat it that way.
     const navRoute = route === "workspace" ? "projects" : route;
     $("pageTitle").textContent = ROUTES[navRoute];
@@ -163,7 +187,24 @@ function showRoute() {
 
 // --- Rendering -------------------------------------------------------
 
+// Rebuilding the page destroys whichever control had keyboard focus, which
+// sends a keyboard user back to the top after every checkbox. So: note which
+// control had focus, rebuild, then focus its twin in the new page.
+//
+// Controls opt in with data-focus-key. The Tasks page and a workspace can both
+// hold a row for the same task, so only the visible control with that key
+// is focused.
 function renderAll() {
+    const active = document.activeElement;
+    const focusKey = pendingFocusKey ?? (active instanceof HTMLElement ? active.dataset.focusKey : undefined);
+    pendingFocusKey = null;
+
+    // The task being renamed may have been deleted in another tab.
+    if (editingTaskId !== null && !store.tasks.some((t) => t.id === editingTaskId)) {
+        editingTaskId = null;
+        editingDraft = null;
+    }
+
     renderDashboard();
     renderProjects();
     renderTaskForm();
@@ -171,6 +212,16 @@ function renderAll() {
     renderWorkspace();
     renderCalendar();
     renderSettings();
+
+    if (focusKey) findVisible(focusKey)?.focus();
+}
+
+function findVisible(focusKey) {
+    for (const node of document.querySelectorAll("[data-focus-key]")) {
+        // offsetParent is null for anything inside a hidden section.
+        if (node.dataset.focusKey === focusKey && node.offsetParent !== null) return node;
+    }
+    return null;
 }
 
 // Every number here is computed from the data. Nothing is stored on a project.
@@ -477,6 +528,8 @@ function renderTaskForm() {
 // projectName is shown as a tag. The workspace passes null, because every
 // task there already belongs to the project on screen.
 function createTaskItem(task, projectName = null) {
+    if (task.id === editingTaskId) return createTaskEditor(task);
+
     const item = el(
         "li",
         "flex items-center gap-3 rounded-xl border border-line bg-card px-4 py-3 transition-colors hover:border-violet-500/40"
@@ -488,6 +541,7 @@ function createTaskItem(task, projectName = null) {
     checkbox.type = "checkbox";
     checkbox.checked = task.completed;
     checkbox.className = "size-4 shrink-0 cursor-pointer accent-violet-500";
+    checkbox.dataset.focusKey = `task-${task.id}-check`;
     checkbox.addEventListener("change", () => {
         update(model.setTaskCompleted(store, task.id, checkbox.checked));
     });
@@ -507,17 +561,120 @@ function createTaskItem(task, projectName = null) {
         );
     }
 
+    const editButton = el(
+        "button",
+        "rounded-md px-2 py-1 text-sm text-slate-400 transition-colors hover:text-slate-100",
+        "Edit"
+    );
+    editButton.type = "button";
+    editButton.dataset.focusKey = `task-${task.id}-edit`;
+    editButton.setAttribute("aria-label", `Rename task: ${task.title}`);
+    editButton.addEventListener("click", () => startEditingTask(task));
+
     const deleteButton = el(
         "button",
-        "shrink-0 rounded-md px-2 py-1 text-sm text-slate-500 transition-colors hover:text-red-400",
+        "rounded-md px-2 py-1 text-sm text-slate-500 transition-colors hover:text-red-400",
         "Delete"
     );
     deleteButton.type = "button";
+    deleteButton.setAttribute("aria-label", `Delete task: ${task.title}`);
     deleteButton.addEventListener("click", () => {
         update(model.deleteTask(store, task.id));
     });
 
-    item.append(label, deleteButton);
+    const actions = el("div", "flex shrink-0 items-center gap-1");
+    actions.append(editButton, deleteButton);
+
+    item.append(label, actions);
+    return item;
+}
+
+// --- Renaming a task: the row turns into a one-field form ------------
+
+// `draft` is text to put back in the box (after a failed save). Without it the
+// box starts with the current title, fully selected.
+function startEditingTask(task, draft = null) {
+    editingTaskId = task.id;
+    editingDraft = draft;
+    renderAll();
+
+    const input = findVisible(`task-${task.id}-input`);
+    if (!input) return;
+    input.focus();
+    if (draft === null) input.select();
+    else input.setSelectionRange(input.value.length, input.value.length);
+}
+
+// Leave edit mode. Focus goes back to the row's Edit button on the next render.
+function finishEditingTask(taskId) {
+    editingTaskId = null;
+    editingDraft = null;
+    pendingFocusKey = `task-${taskId}-edit`;
+}
+
+function cancelEditingTask(taskId) {
+    finishEditingTask(taskId);
+    renderAll();
+}
+
+// Enter saves and Escape cancels, the same as in any form.
+function createTaskEditor(task) {
+    const item = el(
+        "li",
+        "flex flex-col gap-2 rounded-xl border border-line bg-card px-4 py-3"
+    );
+    const form = el("form", "flex flex-col gap-3 sm:flex-row");
+
+    const input = document.createElement("input");
+    input.type = "text";
+    input.value = editingDraft ?? task.title;
+    input.autocomplete = "off";
+    input.setAttribute("aria-label", "Task title");
+    input.dataset.focusKey = `task-${task.id}-input`;
+    input.className =
+        "min-w-0 flex-1 rounded-xl border border-line bg-panel px-4 py-2 text-sm text-slate-100 focus:border-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500";
+
+    const saveButton = el(
+        "button",
+        "rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-accent-hover",
+        "Save"
+    );
+    saveButton.type = "submit";
+
+    const cancelButton = el(
+        "button",
+        "rounded-xl px-4 py-2 text-sm font-semibold text-slate-400 transition-colors hover:bg-panel hover:text-slate-100",
+        "Cancel"
+    );
+    cancelButton.type = "button";
+
+    const error = el("p", "min-h-5 text-sm text-red-400");
+    error.setAttribute("role", "alert");
+
+    form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        try {
+            // Validation lives in model.js. A throw keeps the editor open with the message.
+            const next = model.updateTask(store, task.id, { title: input.value });
+            const typed = input.value;
+
+            // update() redraws the rows, so leave edit mode first. If the save fails it
+            // shows the banner and redraws from the saved data, so open the editor
+            // again with what was typed.
+            finishEditingTask(task.id);
+            if (!update(next)) startEditingTask(task, typed);
+        } catch (err) {
+            error.textContent = err.message;
+        }
+    });
+
+    cancelButton.addEventListener("click", () => cancelEditingTask(task.id));
+    input.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") cancelEditingTask(task.id);
+    });
+
+    form.append(input, saveButton, cancelButton);
+    item.append(form, error);
     return item;
 }
 
@@ -616,14 +773,20 @@ function openProjectForm(project = null) {
     else $("projectName").focus();
 }
 
-function closeProjectForm() {
-    const returnHash = formReturnHash;
+// Closes the form and forgets everything about it, without going anywhere.
+// showRoute() uses this when you leave the Projects page with the form open.
+function discardProjectForm() {
     formReturnHash = null;
-
     editingProjectId = null;
     $("projectForm").hidden = true;
     $("projectForm").reset();
     $("projectError").textContent = "";
+}
+
+// Save and Cancel use this one: it also returns to the workspace the form came from.
+function closeProjectForm() {
+    const returnHash = formReturnHash;
+    discardProjectForm();
 
     // If the project was deleted meanwhile, the workspace redirects to the list.
     if (returnHash) location.hash = returnHash;

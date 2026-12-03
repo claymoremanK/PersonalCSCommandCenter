@@ -1,4 +1,10 @@
-@import "tailwindcss";
+/* source(none) turns off Tailwind's automatic file scanning. By default it reads
+   every file in the folder, which is how classes from old notes and drafts ended
+   up in output.css. The two @source lines below are the only files it reads. */
+@import "tailwindcss" source(none);
+
+@source "./dashboard.html";
+@source "./js";
 
 /* Design tokens. Each one becomes a utility class: bg-canvas, border-line, text-accent, ... */
 @theme {

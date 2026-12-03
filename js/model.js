@@ -25,6 +25,18 @@ function percentOf(done, total) {
     return total === 0 ? 0 : Math.round((done / total) * 100);
 }
 
+// True only for a real calendar date written as YYYY-MM-DD. The pattern alone
+// accepts "2026-13-45", so we also build the date and check that it didn't
+// roll over (February 30th would become March 2nd, and fail the comparison).
+export function isRealDate(text) {
+    if (typeof text !== "string" || !DATE_PATTERN.test(text)) return false;
+
+    const [year, month, day] = text.split("-").map(Number);
+    const date = new Date(year, month - 1, day);
+
+    return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day;
+}
+
 // --- Constructors: validate input, return a clean record -------------
 
 export function emptyStore() {
@@ -44,8 +56,8 @@ export function createProject(fields, options = {}) {
 
     // An empty <input type="date"> gives "", so "" becomes null here.
     const targetDate = fields.targetDate || null;
-    if (targetDate !== null && !DATE_PATTERN.test(targetDate)) {
-        throw new Error("Target date must look like YYYY-MM-DD.");
+    if (targetDate !== null && !isRealDate(targetDate)) {
+        throw new Error("Target date must look like YYYY-MM-DD and be a real date.");
     }
 
     return {
@@ -112,6 +124,25 @@ export function addTask(store, task) {
     if (!projectExists) throw new Error("That project does not exist.");
 
     return { ...store, tasks: [...store.tasks, task] };
+}
+
+// Same idea as updateProject: merge, validate through createTask, keep the id.
+// Only a NEW projectId is checked against the store, so an orphaned task (from
+// a damaged save) can still be renamed.
+export function updateTask(store, taskId, changes) {
+    const existing = store.tasks.find((t) => t.id === taskId);
+    if (!existing) throw new Error("That task does not exist.");
+
+    if (changes.projectId !== undefined && !store.projects.some((p) => p.id === changes.projectId)) {
+        throw new Error("That project does not exist.");
+    }
+
+    const updated = createTask({ ...existing, ...changes }, { id: existing.id });
+
+    return {
+        ...store,
+        tasks: store.tasks.map((t) => (t.id === taskId ? updated : t)),
+    };
 }
 
 export function setTaskCompleted(store, taskId, completed) {
@@ -185,7 +216,8 @@ export function localIsoDate(date) {
 // so projects due the same day keep their store order.
 export function upcomingDeadlines(store, todayIso) {
     return store.projects
-        .filter((p) => p.targetDate !== null && p.targetDate >= todayIso && p.status !== "Completed")
+        // != null (not !== null): a project saved before dates existed has no targetDate at all.
+        .filter((p) => p.targetDate != null && p.targetDate >= todayIso && p.status !== "Completed")
         .sort((a, b) => a.targetDate.localeCompare(b.targetDate));
 }
 
@@ -236,7 +268,9 @@ export function tasksToFocusOn(store) {
                 title: t.title,
                 projectId: t.projectId,
                 projectName: project ? project.name : null,
-                targetDate: project ? project.targetDate : null,
+                // ?? null: a project saved before dates existed has no targetDate at all,
+                // and byDeadline would crash comparing undefined with a date.
+                targetDate: project ? (project.targetDate ?? null) : null,
             };
         })
         .sort((a, b) => byDeadline(a.targetDate, b.targetDate));
@@ -273,7 +307,7 @@ export function filteredTasks(store, { status = "all", projectId = null, sort = 
                 completed: t.completed,
                 projectId: t.projectId,
                 projectName: project ? project.name : null,
-                targetDate: project ? project.targetDate : null,
+                targetDate: project ? (project.targetDate ?? null) : null,
             };
         });
 
@@ -322,7 +356,7 @@ function isoFromUtc(date) {
 export function projectsByDate(store) {
     const byDate = new Map();
     for (const project of store.projects) {
-        if (project.targetDate === null) continue;
+        if (project.targetDate == null) continue;
         const list = byDate.get(project.targetDate) ?? [];
         list.push(project);
         byDate.set(project.targetDate, list);
@@ -354,8 +388,25 @@ export function migrateLegacyTasks(legacyTasks, options = {}) {
 
 // --- Validation: is this loaded data safe to use? --------------------
 
-// Run this on whatever localStorage returns. If it fails, fall back to
-// an empty store instead of crashing the render.
+function hasUniqueIds(records) {
+    return new Set(records.map((r) => r.id)).size === records.length;
+}
+
+// A field that may be missing (older saves) but must have the right shape if present.
+function isOptional(value, check) {
+    return value === undefined || check(value);
+}
+
+const isString = (value) => typeof value === "string";
+const isNullOrRealDate = (value) => value === null || isRealDate(value);
+
+// Run this on whatever localStorage returns, and on every restored backup.
+// If it fails, the data is not used.
+//
+// Required: id, name, status (projects) and id, projectId, title, completed
+// (tasks). Optional fields from older saves may be missing, but if they are
+// there they must be well-formed. Ids must be unique, because every lookup
+// in this file assumes one record per id.
 export function isStore(value) {
     if (!isObject(value) || value.version !== STORE_VERSION) return false;
     if (!Array.isArray(value.projects) || !Array.isArray(value.tasks)) return false;
@@ -365,7 +416,10 @@ export function isStore(value) {
             isObject(p) &&
             typeof p.id === "string" &&
             typeof p.name === "string" &&
-            STATUSES.includes(p.status)
+            STATUSES.includes(p.status) &&
+            isOptional(p.description, isString) &&
+            isOptional(p.createdAt, isString) &&
+            isOptional(p.targetDate, isNullOrRealDate)
     );
 
     const tasksOk = value.tasks.every(
@@ -377,5 +431,5 @@ export function isStore(value) {
             typeof t.completed === "boolean"
     );
 
-    return projectsOk && tasksOk;
+    return projectsOk && tasksOk && hasUniqueIds(value.projects) && hasUniqueIds(value.tasks);
 }
