@@ -55,8 +55,20 @@ let formReturnHash = null;
 // so each row reads this to decide whether to draw itself as a form.
 let editingTaskId = null;
 
-// What was typed in the rename box when a save failed, so a retry keeps it.
+// What has been typed in the rename box, so a redraw or a failed save keeps it.
 let editingDraft = null;
+
+// The project form's fields as they were when it opened.
+let openedFields = null;
+
+// The project that the workspace's "add task" box was last used for.
+let workspaceFormProjectId = null;
+
+// When the page was last drawn. Overdue marks, deadlines and the calendar all
+// depend on today, and this page may stay open for days.
+let shownDay = new Date();
+
+const NO_PROJECT_MESSAGE = "Create a project before adding tasks.";
 
 // Where keyboard focus should go after the next render. null means "back where
 // it was". See renderAll.
@@ -148,7 +160,14 @@ function safeDecode(text) {
 }
 
 function showRoute() {
-    const { route } = parseRoute();
+    const { route, projectId } = parseRoute();
+
+    // A half-typed task belongs to the project it was typed in.
+    if (route === "workspace" && projectId !== workspaceFormProjectId) {
+        workspaceTaskForm.reset();
+        workspaceTaskError.textContent = "";
+        workspaceFormProjectId = projectId;
+    }
 
     // The project form lives on the Projects page. Leaving that page abandons
     // it, so a later Cancel can't jump back to a workspace from long ago.
@@ -523,6 +542,13 @@ function renderTaskForm() {
             select.value = previous;
         }
     }
+
+    // "Create a project first" stops being true as soon as one exists.
+    if (store.projects.length > 0) {
+        for (const error of [taskError, quickAddError]) {
+            if (error.textContent === NO_PROJECT_MESSAGE) error.textContent = "";
+        }
+    }
 }
 
 // projectName is shown as a tag. The workspace passes null, because every
@@ -668,6 +694,9 @@ function createTaskEditor(task) {
         }
     });
 
+    input.addEventListener("input", () => {
+        editingDraft = input.value;
+    });
     cancelButton.addEventListener("click", () => cancelEditingTask(task.id));
     input.addEventListener("keydown", (event) => {
         if (event.key === "Escape") cancelEditingTask(task.id);
@@ -752,14 +781,46 @@ function renderWorkspace() {
 
 // --- Project form: one form for both creating and editing ------------
 
+// A project as the form's fields hold it. No project gives the starting values.
+function projectFields(project) {
+    return {
+        name: project?.name ?? "",
+        description: project?.description ?? "",
+        status: project?.status ?? "Planning",
+        targetDate: project?.targetDate ?? "",
+    };
+}
+
+const FIELD_LABELS = { name: "name", description: "description", status: "status", targetDate: "target date" };
+
+// Turns the form into changes for the project being edited, leaving out fields
+// that weren't touched here. Returns null, after warning once, if a field was
+// also changed in another tab. Saving again then keeps this form's version.
+function changesToSave(fields) {
+    const current = model.findProject(store, editingProjectId);
+    // Deleted meanwhile: updateProject throws and says so.
+    if (!current) return fields;
+
+    const now = projectFields(current);
+    const { changes, conflicts } = model.mergeFormEdits(openedFields, fields, now);
+    if (conflicts.length === 0) return changes;
+
+    for (const key of conflicts) openedFields[key] = now[key];
+    const names = conflicts.map((key) => FIELD_LABELS[key]).join(", ");
+    $("projectError").textContent =
+        `Also changed in another tab: ${names}. Save again to keep your version, or Cancel to drop your edits.`;
+    return null;
+}
+
 function openProjectForm(project = null) {
     editingProjectId = project ? project.id : null;
     $("projectFormTitle").textContent = project ? "Edit project" : "New project";
     $("projectSubmit").textContent = project ? "Save changes" : "Create project";
-    $("projectName").value = project?.name ?? "";
-    $("projectDescription").value = project?.description ?? "";
-    $("projectStatus").value = project?.status ?? "Planning";
-    $("projectTargetDate").value = project?.targetDate ?? "";
+    openedFields = projectFields(project);
+    $("projectName").value = openedFields.name;
+    $("projectDescription").value = openedFields.description;
+    $("projectStatus").value = openedFields.status;
+    $("projectTargetDate").value = openedFields.targetDate;
     $("projectError").textContent = "";
     $("projectForm").hidden = false;
 
@@ -1026,7 +1087,7 @@ taskForm.addEventListener("submit", (event) => {
     event.preventDefault();
 
     if (store.projects.length === 0) {
-        taskError.textContent = "Create a project before adding tasks.";
+        taskError.textContent = NO_PROJECT_MESSAGE;
         return;
     }
 
@@ -1074,9 +1135,14 @@ $("projectForm").addEventListener("submit", (event) => {
     try {
         // Validation lives in model.js. A throw keeps the form open with the
         // message shown, and the stored project is never half-changed.
-        const next = editingProjectId
-            ? model.updateProject(store, editingProjectId, fields)
-            : model.addProject(store, model.createProject(fields));
+        let next;
+        if (editingProjectId) {
+            const changes = changesToSave(fields);
+            if (changes === null) return;
+            next = model.updateProject(store, editingProjectId, changes);
+        } else {
+            next = model.addProject(store, model.createProject(fields));
+        }
         // If the save failed, the form stays open with the banner showing.
         // Closing it also means a double-click can't submit twice.
         if (update(next)) closeProjectForm();
@@ -1089,7 +1155,7 @@ quickAddForm.addEventListener("submit", (event) => {
     event.preventDefault();
 
     if (store.projects.length === 0) {
-        quickAddError.textContent = "Create a project before adding tasks.";
+        quickAddError.textContent = NO_PROJECT_MESSAGE;
         return;
     }
 
@@ -1138,16 +1204,42 @@ window.addEventListener("storage", (event) => {
     renderAll();
 });
 
+// --- Today's date ----------------------------------------------------
+
+function renderPageDate() {
+    $("pageDate").textContent = shownDay.toLocaleDateString(undefined, {
+        weekday: "long",
+        month: "long",
+        day: "numeric",
+    });
+}
+
+// Redraws everything once the date has changed.
+function refreshIfNewDay() {
+    const now = new Date();
+    if (model.localIsoDate(now) === model.localIsoDate(shownDay)) return;
+
+    // Move the calendar along only if it was showing the month we were in.
+    const onCurrentMonth =
+        calendarView.year === shownDay.getFullYear() && calendarView.month === shownDay.getMonth() + 1;
+    shownDay = now;
+    if (onCurrentMonth) goToTodayMonth();
+    renderPageDate();
+    renderAll();
+}
+
+// Check once a minute, and when the tab is shown again (browsers slow down hidden tabs).
+setInterval(refreshIfNewDay, 60_000);
+document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) refreshIfNewDay();
+});
+
 // --- Start -----------------------------------------------------------
 
 // No project is created automatically. Deleting your last project stays
 // deleted after a refresh. The task form asks you to create a project first.
 
-$("pageDate").textContent = new Date().toLocaleDateString(undefined, {
-    weekday: "long",
-    month: "long",
-    day: "numeric",
-});
+renderPageDate();
 
 if (loaded.notice) showBanner(loaded.notice);
 renderCalendarWeekdays();

@@ -10,7 +10,7 @@
     "watch:css": "tailwindcss -i ./input.css -o ./output.css --watch"
   },
   "keywords": [],
-  "author": "",
+  "author": "Claymore",
   "license": "ISC",
   "dependencies": {
     "@tailwindcss/cli": "^4.3.3",

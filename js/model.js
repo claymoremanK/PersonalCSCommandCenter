@@ -365,6 +365,25 @@ export function projectsByDate(store) {
     return byDate;
 }
 
+// --- Edit forms: keep changes that were saved elsewhere ---------------
+
+// Compares three versions of a form's fields: as it was opened, as the user
+// left it, and as the data is now (another tab may have saved since).
+//   changes:   only the fields the user edited, so the rest keep their current value
+//   conflicts: edited fields that were also changed elsewhere, to something different
+export function mergeFormEdits(opened, form, current) {
+    const changes = {};
+    const conflicts = [];
+
+    for (const key of Object.keys(form)) {
+        if (form[key] === opened[key]) continue;
+        changes[key] = form[key];
+        if (current[key] !== opened[key] && current[key] !== form[key]) conflicts.push(key);
+    }
+
+    return { changes, conflicts };
+}
+
 // --- Migration from the old flat `myTasks` format --------------------
 
 // Old format: [{ id: 1, title: "...", completed: true }, ...]
