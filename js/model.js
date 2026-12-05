@@ -240,6 +240,7 @@ export function projectsNeedingAttention(store, todayIso) {
         .sort((a, b) => Number(b.overdue) - Number(a.overdue));
 }
 
+
 // Orders two YYYY-MM-DD dates, nearest first. A null date (no deadline) comes last.
 function byDeadline(a, b) {
     if (a === b) return 0;
